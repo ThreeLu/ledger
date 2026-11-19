@@ -6,6 +6,7 @@ import {
   receivables, claimStatus, personStatus, needsReconcile, CLAIM_REMIND_DAYS, PERSON_REMIND_DAYS, budgetAdvice,
   isBigWish, wishFunds, bigWishPlan, expiredDrops, forgetDrops, restoreWish, coolingLeft, closedPeriods, WISH_KEEP, WISH_SEED, WISH_CAP,
   savingsMap, livingLeft, RECONCILE_DAYS, medTarget, FREE_KEEP, FAMILY_STEP, txGroup, spendOf, daysBetween, parseYmd, ADJUST_CAT, isLivingAccount,
+  specialSpent, topUpSplit,
   taxYear, taxSeason, TAX_TO, subReviewDue, yearlyCost, yearlySubs, FAVOR_CATEGORIES, GIFT_IN, giftsWith, openFavors, holidayFavors, socialPlan, favorDue, yearlyDue, goalsPaid, noneParts, noneLine, noneSplit, plannedSoFar, onPace,
 } from './money.js';
 import { holidayLine } from './cal.js';
@@ -930,7 +931,7 @@ function txTitle(t) {
 
 // 这一笔点进去去哪：普通的改一笔；垫付、人情相关的去那件事 / 那个人的页面
 function txHref(t) {
-  if (t.claim) return `#/claim/${t.claim}`;
+  if (t.claim && !t.topUp) return `#/claim/${t.claim}`;
   if (t.person && t.type !== 'expense') return `#/person/${t.person}`;
   return `#/add?edit=${t.id}`;
 }
@@ -949,7 +950,8 @@ function txRow(t, onclick = null) {
   else if (t.type === 'advance' || t.type === 'payback') { amount = `−${exact(t.amount, cur)}`; cls = 'muted'; }
   else { amount = exact(t.amount, cur); cls = 'muted'; }
   const where = t.type === 'transfer' || t.type === 'writeoff' ? null : t.account ? accName(t.account) : null;
-  const tag = { advance: '不算花销', repay: '不算收入', payback: '不算花销' }[t.type] || (t.wishFund ? '心愿基金' : null) || (t.what ? catName(t.category) : null) || (t.tax ? `被扣个税 ${exact(t.tax)}` : null);
+  const topUpTag = t.topUp && [t.topUp.funded > 0 ? `专项 ${exact(t.topUp.funded)}` : '', t.topUp.advanced > 0 ? `垫付 ${exact(t.topUp.advanced)}` : ''].filter(Boolean).join(' · ');
+  const tag = topUpTag || { advance: '不算花销', repay: '不算收入', payback: '不算花销' }[t.type] || (t.wishFund ? '心愿基金' : null) || (t.what ? catName(t.category) : null) || (t.tax ? `被扣个税 ${exact(t.tax)}` : null);
   return h('a', { class: 'tx', href: onclick ? '#' : txHref(t), onclick: onclick ? (e) => { e.preventDefault(); onclick(); } : null },
     h('span', { class: 'grow' }, txTitle(t),
       h('span', { class: 'muted small block' }, [t.date.slice(5).replace('-', '/'), where, tag, t.note].filter(Boolean).join(' · '))),
@@ -958,6 +960,27 @@ function txRow(t, onclick = null) {
 }
 
 // ---------- 记一笔 ----------
+
+function topUpClaim(data, goal, date) {
+  const open = data.claims.find((c) => c.topUpGoal === goal.id && c.status !== 'settled');
+  if (open) return open;
+  const claim = { id: newId('c'), name: `${goal.name} · 充值垫付`, topUpGoal: goal.id, createdAt: date, status: 'open', docs: [] };
+  data.claims.push(claim);
+  return claim;
+}
+
+function checkTopUpEdit(data, tx) {
+  if (!tx?.topUp || !tx.claim) return;
+  const claim = data.claims.find((c) => c.id === tx.claim);
+  if (claim?.status === 'settled' || claimStatus(data, tx.claim).repaid > 0) {
+    throw new Error('这笔充值已关联报销，先到垫付报销核对回款或结清记录');
+  }
+}
+
+function cleanTopUpClaim(data, id) {
+  if (!id || data.tx.some((t) => t.claim === id)) return;
+  data.claims = data.claims.filter((c) => c.id !== id || !c.topUpGoal || c.status === 'settled' || c.docs?.length);
+}
 
 const AUTO_CATEGORIES = ['c-wish', 'c-trip'];
 const FREEFORM = ['c-other']; // 选这些类别时要写一下具体是什么（往往是大额的、不好归类的东西）
@@ -1008,6 +1031,17 @@ function addView(q) {
     if (q.category && d.categories.some((c) => c.id === q.category && c.kind === 'expense')) { st.category = q.category; st.sub = category(d, q.category)?.sub || null; }
   }
   if (!account(d, st.account)) st.account = firstCny;
+  let topUpGoal = editing?.topUp?.goal || '';
+  const topUpGoals = () => d.goals.filter((g) => g.topUpAccount && g.topUpAccount === st.to
+    && st.to !== st.account && account(d, st.account)?.currency === 'CNY' && (g.status !== 'cancelled' || g.id === editing?.topUp?.goal));
+  const topUpHint = h('p', { class: 'muted small' });
+  const drawTopUpHint = () => {
+    const g = topUpGoals().find((x) => x.id === topUpGoal);
+    const n = round2(num(st.amount));
+    const split = g && n > 0 ? topUpSplit(d, g, n, editing?.id) : null;
+    topUpHint.textContent = split ? `这次用专项 ${exact(split.funded)}${split.advanced > 0 ? `，其余 ${exact(split.advanced)} 自动记为垫付` : ''}`
+      : '选了专项，余额不够的部分会自动记为垫付。';
+  };
   // 和别人有关：AA（我先付，别人欠我）/ 别人帮我付的（我欠别人）
   const aa = { people: new Set(), newPeople: [], my: '', myTouched: false };
   const splitHint = h('div', { class: 'muted small split-hint' });
@@ -1027,7 +1061,7 @@ function addView(q) {
   const box = h('div', {});
   let toTouched = Boolean(editing);
   const amountInput = h('input', { class: 'amount-input', inputmode: 'decimal', placeholder: '0', 'aria-label': '金额', value: st.amount,
-    oninput: (e) => { st.amount = e.target.value; drawHint(); syncTo(); drawSplit(); drawMemo(); if (st.wishFund) drawFundHint(); } });
+    oninput: (e) => { st.amount = e.target.value; drawHint(); syncTo(); drawSplit(); drawMemo(); if (st.type === 'transfer') drawTopUpHint(); if (st.wishFund) drawFundHint(); } });
   const toAmountInput = h('input', { inputmode: 'decimal', 'aria-label': '到账金额', value: st.toAmount, oninput: (e) => { st.toAmount = e.target.value; toTouched = true; } });
   // 人民币 → 美元（充值 Apple ID）：到账金额先按汇率估一个，自己改过就不再自动改
   const crossCurrency = () => st.type === 'transfer' && st.to && account(d, st.to).currency !== account(d, st.account).currency;
@@ -1121,6 +1155,13 @@ function addView(q) {
         syncTo();
         parts.push(h('label', { class: 'form-label' }, `到账多少（${curOf(st.to) === '$' ? '美元' : '人民币'}）`, toAmountInput));
       }
+      const linkedGoals = topUpGoals();
+      if (!linkedGoals.some((g) => g.id === topUpGoal)) topUpGoal = '';
+      if (linkedGoals.length) {
+        parts.push(h('div', { class: 'label-sm' }, '充值用哪个专项（选填）'),
+          chips(linkedGoals, topUpGoal, (id) => { topUpGoal = topUpGoal === id ? '' : id; draw(); }, '充值用哪个专项'), topUpHint);
+        drawTopUpHint();
+      }
       if (!editing) parts.push(fee);
     } else {
       parts.push(h('p', { class: 'muted small' }, `对账差额：${accName(st.account)}`));
@@ -1150,7 +1191,7 @@ function addView(q) {
   };
   // 专项存款（自己加的，比如毕业过渡金）：这笔是给那件事花的 → 从专项出，不占当月预算
   const specialSection = () => {
-    const list = d.goals.filter((g) => !g.status || g.id === editing?.special);
+    const list = d.goals.filter((g) => g.id === editing?.special || (!g.status && (!g.topUpAccount || specialSpent(d, g.id) < g.target)));
     if (!list.length || st.favor) { st.special = ''; return []; }
     return [h('div', { class: 'label-sm' }, '算在哪个专项里（选填，不占这个月的预算）'),
       h('div', { class: 'chips special-chips', role: 'group', 'aria-label': '算在哪个专项里' }, list.map((g) => h('button', {
@@ -1313,14 +1354,32 @@ function addView(q) {
       }
     }
     const f = round2(num(fee.value));
+    const rechargeGoal = rec.type === 'transfer' ? topUpGoal : '';
     const title = st.type === 'transfer' ? `转账 ${accName(st.account)} → ${accName(st.to)}` : catName(st.category);
     try {
       await save(`${editing ? '修改' : '记账'}：${title} ${n}`, (data) => {
+        const old = editing && data.tx.find((t) => t.id === editing.id);
+        if (editing && !old) throw new Error('这一笔已经在别处删掉了');
+        const sameFunding = old?.topUp?.goal === rechargeGoal && old.account === rec.account
+          && old.to === rec.to && old.amount === rec.amount && old.date === rec.date;
+        if (sameFunding) {
+          rec.topUp = old.topUp;
+          rec.claim = old.claim;
+        } else {
+          checkTopUpEdit(data, old);
+          const goal = rechargeGoal && data.goals.find((g) => g.id === rechargeGoal && g.topUpAccount === rec.to && g.status !== 'cancelled');
+          if (rechargeGoal && (!goal || account(data, rec.account)?.currency !== 'CNY' || rec.account === rec.to)) throw new Error('这个专项已无法用于这笔充值');
+          if (goal) {
+            rec.topUp = topUpSplit(data, goal, rec.amount, old?.id);
+            rec.claim = rec.topUp.advanced > 0 ? topUpClaim(data, goal, rec.date).id : undefined;
+          } else {
+            delete rec.topUp;
+            delete rec.claim;
+          }
+        }
         if (editing) {
           const i = data.tx.findIndex((t) => t.id === editing.id);
-          if (i < 0) throw new Error('这一笔已经在别处删掉了');
           // 改了金额或账户，人民币金额按现在的汇率重算；没改就保留当时的
-          const old = data.tx[i];
           const keepCny = old.cny != null && old.amount === rec.amount && old.account === rec.account;
           data.tx[i] = { ...old, ...rec, ...(keepCny ? { cny: old.cny } : {}) };
           if (!rec.cny && !keepCny) delete data.tx[i].cny;
@@ -1333,6 +1392,9 @@ function addView(q) {
           if (!rec.special) delete data.tx[i].special;
           if (!rec.wishFund) delete data.tx[i].wishFund;
           if (!rec.who) delete data.tx[i].who;
+          if (old.topUp && !rec.topUp) delete data.tx[i].topUp;
+          if (old.topUp && !rec.claim) delete data.tx[i].claim;
+          if (old.topUp && old.claim !== rec.claim) cleanTopUpClaim(data, old.claim);
           settleFavor(data, editing.id, editing.favor, rec.date);
         } else {
           for (const p of aa.newPeople) if ((p.id === rec.person || p.id === rec.who) && !data.people.some((x) => x.id === p.id)) data.people.push({ ...p });
@@ -1346,7 +1408,7 @@ function addView(q) {
         }
         // 这笔把专项花够了：专项自己办完
         if (rec.special) for (const id of goalsPaid(data, today())) Object.assign(data.goals.find((g) => g.id === id), { status: 'done', doneAt: today() });
-      });
+      }, { online: Boolean(rechargeGoal || editing?.topUp) });
       if (rec.special) checkYearly(); // 办完的每年的专项，下一年的马上出来
       if (!editing) writeJson(LAST_KEY, { account: st.type === 'transfer' || paidBy ? last.account : st.account });
       const jobShare = !editing && st.type === 'income' && st.category === 'i-job' && d.settings.sideIncomeSave != null ? round2(n * (1 - d.settings.sideIncomeSave)) : 0;
@@ -1359,11 +1421,21 @@ function addView(q) {
     const group = editing.group ? d.tx.filter((t) => t.group === editing.group) : [];
     const extra = group.length > 1;
     try {
-      await saveUndoable(`删除：${txTitle(editing)} ${editing.amount}`, (data) => {
+      const message = `删除：${txTitle(editing)} ${editing.amount}`;
+      const removeTx = (data) => {
+        const old = data.tx.find((t) => t.id === editing.id);
+        checkTopUpEdit(data, old);
         const gone = data.tx.filter((t) => t.id === editing.id || (editing.group && t.group === editing.group)).map((t) => t.id);
         for (const f of data.favors) if (gone.includes(f.doneTx)) { f.status = 'open'; delete f.doneAt; delete f.doneTx; } // 还人情的那笔删了，人情回到没还
         data.tx = data.tx.filter((t) => t.id !== editing.id && !(editing.group && t.group === editing.group));
-      }, `删掉了：${txTitle(editing)} ${exact(editing.amount, curOf(editing.account))}${extra ? `（连同 AA 的 ${group.length - 1} 笔）` : ''}`);
+        if (old?.topUp) cleanTopUpClaim(data, old.claim);
+      };
+      const done = `删掉了：${txTitle(editing)} ${exact(editing.amount, curOf(editing.account))}${extra ? `（连同 AA 的 ${group.length - 1} 笔）` : ''}`;
+      if (editing.topUp) {
+        if (!confirm('删掉这笔充值并取消对应的专项和垫付金额？')) return;
+        await save(message, removeTx, { online: true });
+        toast(done);
+      } else await saveUndoable(message, removeTx, done);
       history.back();
     } catch { /* 已提示 */ }
   };
@@ -2156,7 +2228,7 @@ const moveTx = (type, f, extra) => ({
 
 // 列表里点一笔：删掉（垫付、还钱这些记错了就删了重记）
 function txActions(t) {
-  if (t.type === 'expense' || t.type === 'income') return () => go(`#/add?edit=${t.id}`);
+  if (t.topUp || t.type === 'expense' || t.type === 'income') return () => go(`#/add?edit=${t.id}`);
   return () => {
     saveUndoable(`删除：${txTitle(t)} ${t.amount}`, (data) => { data.tx = data.tx.filter((x) => x.id !== t.id); },
       `删掉了：${txTitle(t)} ${exact(t.amount, curOf(t.account))}`).then(render).catch(() => {});
@@ -2248,12 +2320,13 @@ function claimView(id) {
       title: `结清「${c.name}」`,
       body: h('div', { class: 'explain' },
         h('p', {}, `一共垫了 ${money(cs.advanced)}，报回来 ${money(cs.repaid)}。`),
-        h('p', {}, diff > 0 ? `还差 ${money(diff)} 报不回来。结清后这部分算你的花销（「出差自付」，不占日常预算，但这个月的存钱会少一点）。`
+        h('p', {}, c.topUpGoal ? '结清会结束这笔待报销。充值后的实际扣款会按原来的方式记账。'
+          : diff > 0 ? `还差 ${money(diff)} 报不回来。结清后这部分算你的花销（「出差自付」，不占日常预算，但这个月的存钱会少一点）。`
           : diff < 0 ? `多报回来 ${money(-diff)}，结清后会抵掉一部分花销。` : '正好报完了，结清后这件事就收起来了。'),
         h('p', { class: 'muted small' }, '结清以后还能「重新打开」。')),
       confirmText: '结清',
       onConfirm: () => upd(`结清：${c.name}`, (cl, data) => {
-        if (diff !== 0) {
+        if (diff !== 0 && !cl.topUpGoal) {
           data.tx.push({ id: newId('t'), type: 'writeoff', date: today(), amount: diff, category: 'c-trip', claim: id,
             note: diff > 0 ? '报不回的部分' : '多报回的部分', createdAt: new Date().toISOString() });
         }
@@ -2325,7 +2398,7 @@ function claimView(id) {
         : `垫了 ${money(cs.advanced)} · 报回 ${money(cs.repaid)}${cs.since ? ` · 已经 ${daysSince(cs.since)} 天` : ''}`)),
     h('div', { class: 'actions' },
       settled ? h('button', { class: 'secondary', onclick: reopen }, '重新打开') : [
-        h('button', { onclick: advance }, '垫一笔'),
+        c.topUpGoal ? null : h('button', { onclick: advance }, '垫一笔'),
         h('button', { class: 'secondary', onclick: repay }, '报销到账'),
         cs.tx.length ? h('button', { class: 'secondary', onclick: settle }, '结清') : null,
       ]),
@@ -2333,7 +2406,7 @@ function claimView(id) {
       h('h3', {}, `发票和单据${(c.docs || []).length ? `（已提交 ${c.docs.filter((x) => x.submitted).length} / ${c.docs.length}）` : ''}`),
       (c.docs || []).length ? (c.docs || []).map(docRow) : h('p', { class: 'muted small' }, '还没有。发票 PDF、行程单、付款截图都可以传上来，左边打勾表示已经交上去了。'),
       fileInput, h('button', { class: 'secondary wide', onclick: () => fileInput.click() }, '上传 PDF 或照片')),
-    cs.tx.length ? [h('div', { class: 'section-title' }, '记录（点一笔可以删掉）'), h('div', { class: 'card tx-list' }, [...cs.tx].sort(txOrder).map((t) => txRow(t, txActions(t))))] : null,
+    cs.tx.length ? [h('div', { class: 'section-title' }, c.topUpGoal ? '记录' : '记录（点一笔可以删掉）'), h('div', { class: 'card tx-list' }, [...cs.tx].sort(txOrder).map((t) => txRow(t, txActions(t))))] : null,
     !cs.tx.length ? h('p', { class: 'center' }, h('button', { class: 'link danger-text small', onclick: remove }, '删掉这件事')) : null);
 }
 
@@ -5319,7 +5392,8 @@ function goalsView() {
           h('div', { class: 'muted small' }, [x.by ? `${md(x.by)}（${x.by.slice(0, 4)} 年）要用` : '', x.note].filter(Boolean).join(' · '))),
         h('div', { class: 'wish-price' }, money(x.budget))),
       bar(x.target ? x.have / x.target : 1, (etas[x.id] ? etas[x.id].short : x.short > 0) ? 'var(--amber)' : x.sealed ? 'var(--g-daily)' : 'var(--accent)'),
-      h('div', { class: 'muted small wish-progress' }, x.sealed ? `封存了 ${money(x.have)}，只给这件事用`
+      h('div', { class: 'muted small wish-progress' }, x.topUpAccount && x.target === 0 ? '专项已用完，继续用这个专项充值会自动记为垫付。'
+        : x.sealed ? `封存了 ${money(x.have)}，只给这件事用`
         : `留了 ${money(x.have)}，还差 ${money(x.need)}${x.months ? `；还有 ${x.months} 个有收入的月份，平均每月留 ${money(x.perMonth)}` : ''}`),
       x.spent ? h('div', { class: 'muted small' }, `已经花了 ${money(x.spent)} / ${money(x.budget)}`) : null,
       etas[x.id] ? h('p', { class: `small ${etas[x.id].short ? 'soon' : 'muted'}` }, etas[x.id].text)
@@ -5332,7 +5406,7 @@ function goalsView() {
       : h('div', { class: 'card' }, h('p', { class: 'muted' }, '还没有专项。点右上角 ＋ 加，比如「毕业过渡金」。')),
     closed.length ? h('details', { class: 'card done-wishes' }, h('summary', {}, `办完的、不用的 ${closed.length} 个`),
       closed.map((g) => h('div', { class: 'manage-row' }, h('span', { class: 'grow' }, g.name,
-        h('span', { class: 'muted small block' }, `${md(g.doneAt)}${g.status === 'done' ? '办完了' : '不用了'} · 花了 ${money(d.tx.filter((x) => x.special === g.id).reduce((a, x) => a + cny(x), 0))} / ${money(g.target)}`))))) : null);
+        h('span', { class: 'muted small block' }, `${md(g.doneAt)}${g.status === 'done' ? '办完了' : '不用了'} · 花了 ${money(specialSpent(d, g.id))} / ${money(g.target)}`))))) : null);
 }
 
 // 一个圆圈：v 是 0～1；sealed 深紫、late 琥珀

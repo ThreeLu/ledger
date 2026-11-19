@@ -209,6 +209,55 @@ def _(c):
     assert c.tx()[-1]["cny"] == 14
 
 
+@step("专项充值：一笔转账，先用专项，余额不足自动挂到同一项垫付")
+def _(c):
+    p = c.page
+    original = c.data()
+    d = json.loads(json.dumps(original))
+    d.setdefault("goals", []).append({"id": "g-topup", "name": "测试充值专项", "target": 100, "topUpAccount": "a-usd"})
+    c.repo.external_write("finance.json", json.dumps(d, ensure_ascii=False).encode())
+    p.reload()
+
+    def recharge(amount, expected):
+        c.go("#/add")
+        p.locator(".segmented").get_by_role("button", name="转账").click()
+        p.get_by_role("button", name="充值 Apple ID").click()
+        p.get_by_label("金额", exact=True).fill(str(amount))
+        p.get_by_role("button", name="测试充值专项", exact=True).click()
+        expect(p.get_by_text(expected)).to_be_visible()
+        p.get_by_label("到账金额").fill("8")
+        n = len(c.tx())
+        p.get_by_role("button", name="记好了").click()
+        c.wait_saved(n + 1)
+        p.wait_for_function("location.hash === '#/'")
+        return c.tx()[-1]
+
+    try:
+        balance = c.balance("a-usd")
+        first = recharge(60, "这次用专项 ¥60")
+        second = recharge(70, "其余 ¥30 自动记为垫付")
+        third = recharge(20, "其余 ¥20 自动记为垫付")
+        assert first["topUp"] == {"goal": "g-topup", "funded": 60, "advanced": 0} and "claim" not in first
+        assert second["topUp"]["funded"] == 40 and third["topUp"]["funded"] == 0
+        assert second["claim"] == third["claim"]
+        assert c.balance("a-usd") == balance + 24
+        c.go(f"#/claim/{second['claim']}")
+        expect(p.locator(".spend-left")).to_contain_text("垫了 ¥50")
+        p.reload()
+        expect(p.locator(".spend-left")).to_contain_text("垫了 ¥50")
+        assert len([t for t in c.tx() if t.get("topUp")]) == 3
+        n = len(c.tx())
+        p.get_by_role("button", name="结清", exact=True).click()
+        p.locator(".sheet").get_by_role("button", name="结清", exact=True).click()
+        expect(p.get_by_text("已结清 ✓")).to_be_visible()
+        assert len(c.tx()) == n
+    finally:
+        c.repo.external_write("finance.json", json.dumps(original, ensure_ascii=False).encode())
+        p.goto(URL + "#/")
+        p.reload()
+        expect(p.locator(".spend-left")).to_be_visible()
+
+
 @step("最近记的：首页最近 8 笔；搜出来改一笔、删一笔")
 def _(c):
     p = c.page

@@ -406,10 +406,11 @@ function fifo(events) {
 // 一件垫付的事：垫了多少、报回多少、还差多少
 export function claimStatus(data, claimId) {
   const tx = data.tx.filter((t) => t.claim === claimId);
-  const advanced = tx.filter((t) => t.type === 'advance').reduce((s, t) => s + cny(t), 0);
+  const advanceOf = (t) => t.topUp?.advanced ?? (t.type === 'advance' ? cny(t) : 0);
+  const advanced = tx.reduce((s, t) => s + advanceOf(t), 0);
   const repaid = tx.filter((t) => t.type === 'repay').reduce((s, t) => s + cny(t), 0);
   const writeoff = tx.filter((t) => t.type === 'writeoff').reduce((s, t) => s + t.amount, 0);
-  const f = fifo(tx.filter((t) => t.type === 'advance' || t.type === 'repay').map((t) => ({ date: t.date, amount: t.type === 'advance' ? cny(t) : -cny(t) })));
+  const f = fifo(tx.map((t) => ({ date: t.date, amount: t.type === 'repay' ? -cny(t) : advanceOf(t) })).filter((x) => x.amount));
   return { tx, advanced, repaid, writeoff, pending: Math.round((advanced - repaid) * 100) / 100, since: f.net > 0 ? f.since : null };
 }
 
@@ -729,6 +730,20 @@ export function compareSpecialOrder(a, b) {
     || (a.by || a.date || '9999').localeCompare(b.by || b.date || '9999');
 }
 
+export function specialSpent(data, id, through = null, exclude = null) {
+  return r2(data.tx.filter((t) => t.id !== exclude && (!through || t.date <= through)).reduce((sum, t) => {
+    if (t.topUp?.goal === id) return sum + t.topUp.funded;
+    return t.special === id ? sum + cny(t) : sum;
+  }, 0));
+}
+
+// 充值按人民币实际转出金额分摊，只记一笔转账。差额另外列入待报销。
+export function topUpSplit(data, goal, amount, exclude = null) {
+  const left = goal.status ? 0 : Math.max(0, r2(goal.target - specialSpent(data, goal.id, null, exclude)));
+  const funded = r2(Math.min(amount, left));
+  return { goal: goal.id, funded, advanced: r2(amount - funded) };
+}
+
 // 专项存款：暑假生活费、300 以上的人情（自动）、自己加的（毕业过渡金……）。
 // budget = 一共要多少，spent = 已经花了的，target = 现在还要留着的
 export function specialList(data, today) {
@@ -741,7 +756,7 @@ export function specialList(data, today) {
   }
   for (const g of data.goals || []) {
     if (g.status === 'done' || g.status === 'cancelled') continue;
-    const spent = r2(data.tx.filter((t) => t.special === g.id && t.date <= today).reduce((s, t) => s + cny(t), 0));
+    const spent = specialSpent(data, g.id, today);
     out.push({ ...g, kind: 'goal', budget: Number(g.target) || 0, spent, target: r2(Math.max(0, (Number(g.target) || 0) - spent)) });
   }
   return out.sort(compareSpecialOrder);
@@ -778,8 +793,8 @@ export function yearlyDue(data, today) {
 
 // 专项已经花够了，就算办完了（记那笔花销以后自己办完，不用再点）
 export function goalsPaid(data, today) {
-  return (data.goals || []).filter((g) => Number(g.target) > 0 && !g.status
-    && data.tx.filter((t) => t.special === g.id && t.date <= today).reduce((s, t) => s + cny(t), 0) >= (Number(g.target) || 0) - 0.005).map((g) => g.id);
+  return (data.goals || []).filter((g) => Number(g.target) > 0 && !g.status && !g.topUpAccount
+    && specialSpent(data, g.id, today) >= (Number(g.target) || 0) - 0.005).map((g) => g.id);
 }
 
 // 从今天到 day 之间还有几个有收入的预算月（不算暑假）
