@@ -11,7 +11,7 @@
 
 import {
   periodFor, shiftPeriod, partial, periodStats, budgetTotal, savingsMap, specialList, summerGoal,
-  yearlySubs, planCategory, medTarget, FREE_KEEP, FAMILY_STEP, addDays,
+  yearlySubs, planCategory, medTarget, FREE_KEEP, FAMILY_STEP, addDays, compareSpecialOrder,
 } from './money.js';
 import { nextLunar } from './cal.js';
 
@@ -25,7 +25,7 @@ export function dueEvents(data, today, until, rate) {
   for (const x of specialList(data, today)) {
     if (x.kind === 'summer' || !(x.target > 0) || !x.by) continue;
     const date = x.by < today ? today : x.by;
-    if (date <= until) out.push({ id: x.id, name: x.name, amount: x.target, date, yearly: x.yearly || null, kind: x.kind });
+    if (date <= until) out.push({ id: x.id, name: x.name, amount: x.target, date, yearly: x.yearly || null, kind: x.kind, earmarked: x.earmarked });
   }
   const y0 = Number(today.slice(0, 4));
   for (const it of [...(data.yearly || []), ...yearlySubs(data, rate)]) {
@@ -53,7 +53,7 @@ export function reservesAfter(data, events, undated, day) {
   }
   const sg = summerGoal(data, addDays(day, 1));
   if (sg) out.push({ id: sg.id, name: sg.name, amount: sg.target, date: sg.by, kind: 'summer' });
-  return [...out, ...undated].map((x, i) => ({ x, i })).sort((a, b) => (a.x.date || '9999').localeCompare(b.x.date || '9999') || a.i - b.i).map((y) => y.x);
+  return [...out, ...undated].sort(compareSpecialOrder);
 }
 
 // months：画几个月；返回的 eta 会一直算到最远那个专项的日子（最多 10 年）
@@ -84,7 +84,7 @@ export function aheadPlan(data, today, { months = AHEAD_MONTHS, rate = data.sett
   while (periods.length < months || (far && periods.at(-1).end < far && periods.length < 120)) periods.push(shiftPeriod(data, periods.at(-1), 1));
   const until = periods.at(-1).end;
   const events = dueEvents(data, today, until, rate);
-  const undated = map.specials.filter((x) => x.kind !== 'summer' && !x.by && x.target > 0).map((x) => ({ id: x.id, name: x.name, amount: x.target, date: null, kind: x.kind }));
+  const undated = map.specials.filter((x) => x.kind !== 'summer' && !x.by && x.target > 0).map((x) => ({ id: x.id, name: x.name, amount: x.target, date: null, kind: x.kind, earmarked: x.earmarked }));
 
   let total = map.total;
   let family = Number(data.family?.sealed) || 0;

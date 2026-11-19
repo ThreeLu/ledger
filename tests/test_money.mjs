@@ -228,6 +228,18 @@ test('存款的顺序：家庭 → 应急 → 医疗 → 专项（日子近的�
   assert.equal(t.free.have, 0);
 });
 
+test('已到账的专款优先于普通专项，预算推算沿用同样的顺序', () => {
+  const d = savingsBook();
+  d.goals = [
+    { id: 'regular', name: '材料费', target: 8000, by: '2026-11-01' },
+    { id: 'grant', name: '收到的专款', target: 2500, earmarked: true },
+  ];
+  const s = m.savingsMap(d, T);
+  assert.deepEqual(s.specials.map((x) => [x.id, x.have]), [['grant', 2500], ['regular', 3500]]);
+  const events = ah.dueEvents(d, T, '2026-12-31', 7);
+  assert.deepEqual(ah.reservesAfter(d, events, [{ id: 'grant', earmarked: true }], T).map((x) => x.id), ['grant', 'regular']);
+});
+
 test('暑假生活费：平时留下个暑假的；暑假里按日子，到了哪个月那个月就是生活费，后面的继续留着（和转没转账无关）', () => {
   const d = book();
   d.settings.summerMonths = [7, 8];

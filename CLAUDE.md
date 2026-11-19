@@ -12,6 +12,8 @@
 
 ## 数据格式（finance.json）
 
+- 自建专项可设置 `earmarked: true`，用于已经到账的专款。在家庭存款、应急底线和医疗备用金之后，先留专款，再按用款日分配普通专项。专款可以没有用款日。
+
 ```
 { version, openingDate,
   settings: { periodStartDay, expectedIncome, emergencyFloor, floorAccount, usdRate, summerMonths: [月], sideIncomeSave, payNote, medTarget },

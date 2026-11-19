@@ -237,7 +237,7 @@ export function prepareAhead(data, today, { fc = null, score = null, months = 12
   while (periods.length < months || (far && periods.at(-1).end < far && periods.length < 120)) periods.push(shiftPeriod(data, periods.at(-1), 1));
   const until = periods.at(-1).end;
   const events = dueEvents(data, today, until, rate);
-  const undated = map.specials.filter((x) => x.kind !== 'summer' && !x.by && x.target > 0).map((x) => ({ id: x.id, name: x.name, amount: x.target, date: null, kind: x.kind }));
+  const undated = map.specials.filter((x) => x.kind !== 'summer' && !x.by && x.target > 0).map((x) => ({ id: x.id, name: x.name, amount: x.target, date: null, kind: x.kind, earmarked: x.earmarked }));
   const evAt = periods.map((p, k) => events.filter((e) => e.date >= (k ? p.start : today) && e.date <= p.end).reduce((a, e) => a + e.amount, 0));
   const resAt = periods.map((p) => reservesAfter(data, events, undated, p.end));
   const base = (Number(data.settings.emergencyFloor) || 0) + medTarget(data);

@@ -723,7 +723,13 @@ export function summerGoal(data, today) {
     note: `${months.join('、')} 月没有收入，这几个月的生活费要提前留好` };
 }
 
-// 专项存款：暑假生活费、300 以上的人情（自动）、自己加的（毕业过渡金……）。按日子排，同一天先加的在前。
+// 已到账的专款排在普通专项前。同一优先级按用款日排，同一天保持原顺序。
+export function compareSpecialOrder(a, b) {
+  return Number(b.earmarked === true) - Number(a.earmarked === true)
+    || (a.by || a.date || '9999').localeCompare(b.by || b.date || '9999');
+}
+
+// 专项存款：暑假生活费、300 以上的人情（自动）、自己加的（毕业过渡金……）。
 // budget = 一共要多少，spent = 已经花了的，target = 现在还要留着的
 export function specialList(data, today) {
   const out = [];
@@ -738,7 +744,7 @@ export function specialList(data, today) {
     const spent = r2(data.tx.filter((t) => t.special === g.id && t.date <= today).reduce((s, t) => s + cny(t), 0));
     out.push({ ...g, kind: 'goal', budget: Number(g.target) || 0, spent, target: r2(Math.max(0, (Number(g.target) || 0) - spent)) });
   }
-  return out.map((x, i) => ({ x, i })).sort((a, b) => (a.x.by || '9999').localeCompare(b.x.by || '9999') || a.i - b.i).map((y) => y.x);
+  return out.sort(compareSpecialOrder);
 }
 
 // 每年一次的专项：每一项同一时间只有一个在专项里（最近一个没办完的年份）；办完了 / 不用了，马上生成下一年的。

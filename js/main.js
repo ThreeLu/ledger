@@ -5282,7 +5282,7 @@ function goalsView() {
       confirmText: '保存',
       onConfirm: async () => {
         const n = Number(target.value.replace(/[，,\s]/g, ''));
-        if (!name.value.trim() || !(n > 0) || !by.value) { toast('名称、金额、日期都要填', 'error'); return false; }
+        if (!name.value.trim() || !(n > 0) || (!by.value && !g?.earmarked)) { toast('请填写名称、金额和用款日期', 'error'); return false; }
         const fields = { name: name.value.trim(), target: round2(n), by: by.value, note: note.value.trim() };
         try {
           await save(`${g ? '改' : '加'}专项：${fields.name}`, (data) => {
@@ -5311,7 +5311,7 @@ function goalsView() {
   };
   const closed = d.goals.filter((g) => g.status);
   return h('div', {},
-    headerSub('专项存款', '到日子一定要用的钱，按日子先后留好', h('button', { class: 'icon-btn', 'aria-label': '加一个专项', onclick: () => edit() }, icon('plus')), helpButton('专项存款怎么用', SPECIAL_HELP(d))),
+    headerSub('专项存款', '已到账的专款优先留，其他按用款日排序', h('button', { class: 'icon-btn', 'aria-label': '加一个专项', onclick: () => edit() }, icon('plus')), helpButton('专项存款怎么用', SPECIAL_HELP(d))),
     h('a', { class: 'receipt-link', href: '#/money' }, icon('wallet'), ' 钱都在哪：所有的钱放一起看'),
     m.specials.length ? m.specials.map((x) => h('div', { class: 'card goal' },
       h('div', { class: 'wish-top' },
