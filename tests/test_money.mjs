@@ -47,6 +47,13 @@ test('专项充值承担的订阅只从基金扣一次，普通订阅仍从本�
     topUp: { goal: 'fund', funded: 80, advanced: 0 } },
     ex(T, 70, 'c-member', { special: 'fund', prepaid: true }), ex(T, 20, 'c-member')];
   const { stats, items } = m.health(d, T);
+  const month = rp.monthReport(d, T, 7, T);
+  const year = rp.yearReport(d, 2026, 7, T);
+  assert.equal(month.key.saved, 280);
+  assert.equal(month.trend.at(-1).saved, 280);
+  assert.equal(year.key.saved, 280);
+  assert.equal(year.months[9].saved, 280);
+  assert.equal(sm.rollingSavingRate(d, T).rate, 280 / 300);
   assert.equal(stats.saved, 210);
   assert.equal(stats.planSaved, 280);
   assert.equal(stats.spent.sub, 20);

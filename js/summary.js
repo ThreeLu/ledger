@@ -1,7 +1,7 @@
 // 每周 / 每月总结要用的数：按天、按组、累计曲线、最近几个月的趋势，以及一条建议。纯计算。
 
 import {
-  GROUPS, LIVING, periodFor, shiftPeriod, periodStats, partial, livingBudget, budgetTotal, totalAssets,
+  GROUPS, LIVING, periodFor, shiftPeriod, periodStats, savedFromIncome, partial, livingBudget, budgetTotal, totalAssets,
   receivables, cny, category, addDays, parseYmd, ymd, money, md, txGroup, spendOf, isFromSaved, isLump, ADJUST_CAT, PACE_SLACK, plannedSoFar, onPace, wishFunds,
 } from './money.js';
 
@@ -36,11 +36,11 @@ export function rangeStats(data, from, to) {
   }
   const total = Object.values(byGroup).reduce((a, b) => a + b, 0);
   const living = LIVING.reduce((s, g) => s + byGroup[g], 0);
-  return { tx, byGroup, byCat, income, lump, total, living, fromSaved };
+  return { tx, byGroup, byCat, income, lump, total, living, fromSaved, planSaved: savedFromIncome(income, total, fromSaved) };
 }
 
 // 首页的储蓄率（2026-10-27 用户要的）：最近 12 个预算月（这个月算到今天），不满一年从开始记账算起。
-// 看一整年，不定时的收入哪个月到、暑假没有收入都摊平了。口径和月、年报表一样：(收入 − 花销) ÷ 收入，一次性的钱不算。
+// 看一整年，不定时的收入哪个月到、暑假没有收入都摊平了。口径和月、年报表一样：正常收入存下的金额 ÷ 正常收入，一次性的钱不算。
 export function rollingSavingRate(data, day) {
   let p = periodFor(data, day);
   for (let i = 0; i < 11; i++) p = shiftPeriod(data, p, -1); // shiftPeriod 一次只挪一个月
@@ -49,7 +49,7 @@ export function rollingSavingRate(data, day) {
   const from = sinceOpen ? data.openingDate : back;
   const st = rangeStats(data, from, day);
   if (st.income <= 0) return null;
-  return { rate: (st.income - st.total) / st.income, from, sinceOpen, income: r2(st.income), total: r2(st.total) };
+  return { rate: st.planSaved / st.income, from, sinceOpen, income: r2(st.income), total: r2(st.total) };
 }
 
 // 每天的生活花销（吃饭 + 日常 + 自由钱）
@@ -149,7 +149,7 @@ export function history(data, p, n = 6, rate = data.settings.usdRate) {
   for (let i = 0; i < n; i++) {
     if (data.openingDate && q.end < data.openingDate) break;
     const st = periodStats(data, q);
-    out.unshift({ p: q, income: st.income, total: st.total, saved: st.income - st.total, assets: totalAssets(data, rate, q.end) });
+    out.unshift({ p: q, income: st.income, total: st.total, saved: st.planSaved, assets: totalAssets(data, rate, q.end) });
     q = shiftPeriod(data, q, -1);
   }
   return out;
@@ -180,7 +180,7 @@ export function advice(data, p, st, prevSt) {
     if (grew) return `「${category(data, grew.id)?.name || '其他'}」比上个月多了 ${money(grew.d)}，留意一下是不是一次性的。`;
   }
   const target = (Number(data.settings.expectedIncome) || 0) - budgetTotal(data);
-  if (!part.isPartial && !p.summer && target > 0 && st.saved >= target) return '这个月存钱达标了，保持现在的节奏就好。';
+  if (!part.isPartial && !p.summer && target > 0 && st.planSaved >= target) return '这个月存钱达标了，保持现在的节奏就好。';
   return '保持每天记账的习惯，下个月的数据会更准，建议也会更具体。';
 }
 
@@ -192,7 +192,7 @@ export function monthSummary(data, day, rate, now = ymd(new Date())) {
   const part = partial(data, p);
   const lb = livingBudget(data) * part.factor;
   const headline = !st.total && !st.income ? '这个预算月还没有记录。'
-    : `收入 ${money(st.income)}，花了 ${money(st.total)}${st.income ? `，存下 ${money(st.income - st.total)}` : ''}。生活花销${st.living <= lb ? `在预算内（${money(st.living)} / ${money(lb)}）` : `超了 ${money(st.living - lb)}`}。`;
+    : `收入 ${money(st.income)}，花了 ${money(st.total)}${st.income ? `，存下 ${money(st.planSaved)}` : ''}。生活花销${st.living <= lb ? `在预算内（${money(st.living)} / ${money(lb)}）` : `超了 ${money(st.living - lb)}`}。`;
   const curve = cumulative(data, p);
   // 这个预算月还没过完时，按「到今天该花多少」看生活花销的节奏
   const ongoing = p.start <= now && now < p.end;

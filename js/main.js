@@ -6,7 +6,7 @@ import {
   receivables, claimStatus, personStatus, needsReconcile, CLAIM_REMIND_DAYS, PERSON_REMIND_DAYS, budgetAdvice,
   isBigWish, wishFunds, bigWishPlan, expiredDrops, forgetDrops, restoreWish, coolingLeft, closedPeriods, WISH_KEEP, WISH_SEED, WISH_CAP,
   savingsMap, livingLeft, RECONCILE_DAYS, medTarget, FREE_KEEP, FAMILY_STEP, txGroup, spendOf, daysBetween, parseYmd, ADJUST_CAT, isLivingAccount,
-  specialSpent, topUpSplit,
+  specialSpent, topUpSplit, isFromSaved,
   taxYear, taxSeason, TAX_TO, subReviewDue, yearlyCost, yearlySubs, FAVOR_CATEGORIES, GIFT_IN, giftsWith, openFavors, holidayFavors, socialPlan, favorDue, yearlyDue, goalsPaid, noneParts, noneLine, noneSplit, plannedSoFar, onPace,
 } from './money.js';
 import { holidayLine } from './cal.js';
@@ -566,7 +566,7 @@ function openExplain(x, hl) {
 
 const HOME_HELP = [
   ['一句结论', ['一切正常时，「这个月还能花」最上面只写「一切正常」。有事留意或要处理时，放在下面的「要做的事」里，直接告诉你做什么，点「为什么」看解释。']],
-  ['储蓄率', ['「这个月还能花」最上面一行右边的数：存下的钱占收入的几成。看的是最近 12 个月（不满一年从开始记账算起），不定时的收入哪个月到、暑假没有收入都摊平了，所以不会一个月一个样。', '存下 = 收入 − 花销（包括用存好的钱花的），一次性的钱（导师补助）不算收入。点它看年度总结。']],
+  ['储蓄率', ['「这个月还能花」最上面一行右边的数：存下的钱占收入的几成。看的是最近 12 个月（不满一年从开始记账算起），不定时的收入哪个月到、暑假没有收入都摊平了，所以不会一个月一个样。', '存下 = 正常收入 − 由当期收入承担的花销，一次性的钱（导师补助）不算收入。点它看年度总结。']],
   ['要做的事', ['要处理的指标、令牌快到期、节假日人情、发钱日、里程碑都合在这一张卡里，一件一行：红色是要处理，琥珀色是留意一下，紫色是待办。点一行看为什么；已经弄好了点右边「做完了」，就不再提醒（点错了马上点「撤销」）。事多时先露 4 件，点「还有 N 件」看全部。', '发钱日：收入平时哪天到，看以前记的（还没记过就看收入计划里写的「几号」），到那天前一天才问「到了吗」；比平时晚了 3 天还没记，会变成琥珀色提一句。不定时的照旧每天问，点「还没」当天不再问。']],
   ['即将扣款', ['接下来 14 天要自动扣的订阅，一笔一行，左边是哪天。美元的最下面写 Apple ID 余额够不够；不够会写哪天前充多少。点「订阅」看这个月订阅一共多少钱。']],
   ['这个月还能花', ['生活预算（吃饭 + 日常 + 自由钱 + 形象）减去这个预算月已经花的，精确到分。「每天约」= 还能花的 ÷ 剩下的天数。', '最下面一行是预测：照你记的样子，月底大约花多少、超预算的可能。点它看「往后」里的范围和怎么算的。', '圆环是预算用了多少；下面那条和周总结一样：紫色是钱用了多少，竖线是按日子到今天该花到哪（开始记账那个月从记账那天数起）。紫色没过竖线，或者只多出一点（一成以内），都算节奏正常；预算月头 3 天不算快慢；首页、健康指标、周总结、月总结都是这一条规矩。', '预算月从每月 15 号开始，到下个月 14 号，和发钱对齐。开始记账那个月预算按天数折算。']],
@@ -583,14 +583,15 @@ function flowCard(st, part, title = '这个月的钱') {
   const segs = [
     { name: '生活', v: st.living, color: 'var(--accent)' },
     { name: '订阅', v: st.spent.sub, color: 'var(--g-sub)' },
-    // 不占预算的按来源分开写，心愿基金用暖色（和「钱都在哪」的心愿基金罐子一样）
-    ...noneParts(store.data, st.tx).map((x) => ({ ...x, color: x.name === '心愿基金' ? 'var(--jar-w2)' : 'var(--g-none)' })),
+    { name: '医疗', v: st.spent.med, color: 'var(--g-none)' },
+    ...noneParts(store.data, st.tx.filter((t) => !isFromSaved(store.data, t))).map((x) => ({ ...x, color: 'var(--g-none)' })),
   ];
-  const base = Math.max(st.income, st.total, 1);
-  const kept = Math.max(0, st.income - st.total);
+  const base = Math.max(st.income, st.total - st.fromSaved, 1);
+  const kept = Math.max(0, st.planSaved);
   return h('div', { class: 'card' },
     h('h3', {}, title),
-    h('div', { class: 'flow-line' }, `收入 ${money(st.income)} · 花了 ${money(st.total)}${st.income ? ` · 存下 ${money(st.income - st.total)}` : ''}`),
+    h('div', { class: 'flow-line' }, `收入 ${money(st.income)} · 花了 ${money(st.total)}${st.income ? ` · 存下 ${exact(st.planSaved)}` : ''}`),
+    st.fromSaved > 0 ? h('p', { class: 'muted small' }, `总支出中有 ${exact(st.fromSaved)} 由以前留好的钱承担。`) : null,
     h('div', { class: 'stack' },
       segs.filter((x) => x.v > 0).map((x) => h('span', { style: `width:${(x.v / base) * 100}%;background:${x.color}`, title: x.name })),
       kept > 0 ? h('span', { style: `width:${(kept / base) * 100}%;background:var(--g-food)`, title: '存下' }) : null),
@@ -2766,7 +2767,7 @@ const SUMMARY_HELP = [
   ['周总结', ['一周从周一到周日。最上面是这周生活花了多少（心愿基金、专项这些不占预算的另写一行，不算在里面）：进度条是用了这周计划的多少，这周还没过完时，竖线是按日子到今天该花到哪，条没过竖线、或者只多出一成以内，就是节奏正常。', '柱子是每天的生活花销（吃饭 + 日常 + 自由钱），虚线是每天的预算：柱子在虚线下面就是没超。', '环形图是这周的钱花在哪几块，下面的箭头是和上周比。', '午饭和晚饭：格子一行午饭、一行晚饭，数字是那顿花了多少，颜色越深越贵，带点的是外面吃的（校园卡以外的卡付的），空着的是别人请的。下面的线是你以前每顿的范围（粗的一段是中间一半，竖线是中间那个数），点是这周的每一顿，琥珀色的是比以前九成都贵的。', '最下面几行：下周两顿大约花多少、这个预算月吃饭会不会超（按你记的估的，「怎么算的」里有方法）；记满 8 周后，变贵了或者换成学校里能省不少时才会多一行。早餐是囤着吃的，按最近四周摊到每天。']],
   ['月度报表', ['「月」是一份财务报表，按预算月算（和发钱对齐）。这个月还没过完时，算到今天。',
     '最上面四个数：收入、支出、存下、净资产（所有账户 + 别人欠你的 − 你欠别人的）。',
-    '储蓄率：存下的钱占收入的几成，「每 100 块收入存下多少」。条上的竖线：「按预算花」是每一块都正好花到预算时能到的，20% 是常见的建议。到了「按预算花」那条是绿色。是负数时，条从右边的 0 往左长：只是用了存好的钱（专项、心愿基金）就安安静静的；去掉这些还是负的，就是真的花超了，这块会暗下来。',
+    '储蓄率：存下的钱占收入的几成，「每 100 块收入存下多少」。条上的竖线：「按预算花」是每一块都正好花到预算时能到的，20% 是常见的建议。到了「按预算花」那条是绿色。是负数时，条从右边的 0 往左长：专项、心愿基金等以前留好的钱单独列出；普通支出超过收入时，储蓄率会变成负数。',
     '收支：第一根柱子是收入，每一块花销往下扣一段，最后一根是剩下的。不占预算的分两块：「用存好的」是专项、心愿基金、大额人情这些早就留好的钱；「预算外」是手续费、出差自付这些不在哪一块预算里的。图下面点一行，看钱去了哪。',
     '家底：月初和现在的钱按用途分成几段（和「钱都在哪」一样），下面是最近几个月的净资产。',
     '预算：浅色是预算，深色是实际花的，竖线是预算到头的地方。花钱曲线：实线是累计花了多少，虚线是按计划到这天该花多少，实线在虚线下面就是花得比计划慢。',
@@ -3278,7 +3279,7 @@ const repPct = (x) => (x == null ? '—' : `${Math.round(x * 100)}%`);
 // 负数（2026-10-26 用户定的）：条从右边的 0 往左长。只是用存好的钱（专项、心愿基金、大额人情）花成负的，安安静静写一句；
 // 把这些加回去还是负的 = 真的花超了（realSaved < 0），整块变暗、裂开、往下滴、打开时抖一下（用户选的「恐怖」那一档），字还是安静的
 const dreadShook = new Set(); // 抖过的月 / 年：页面重画时不再抖（只在内存）
-function savingMeter(rate, { plan = null, planLabel = '计划', delta = null, deltaLabel = '', note = '', realSaved = 0, fromSaved = 0, span = '这个月', key = '' } = {}) {
+function savingMeter(rate, { plan = null, planLabel = '计划', delta = null, deltaLabel = '', note = '', realSaved = 0, span = '这个月', key = '' } = {}) {
   if (rate == null) return h('div', { class: 'saving-meter none' }, h('span', { class: 'muted small' }, '储蓄率'), h('p', { class: 'muted small' }, '这段时间没有收入，储蓄率不算。'));
   const pct = Math.round(rate * 100);
   const dread = realSaved <= -1;
@@ -3287,7 +3288,7 @@ function savingMeter(rate, { plan = null, planLabel = '计划', delta = null, de
   const clamp = (x) => Math.max(0, Math.min(100, x));
   const planPct = plan != null ? Math.round(plan * 100) : null;
   const mark = (at, label, cls) => h('span', { class: `sm-mark ${cls}${at > 70 ? ' end' : at < 15 ? ' start' : ''}`, style: `left:${clamp(at)}%` }, h('i', {}), label ? h('small', {}, label) : null);
-  const say = dread ? `${span}，存款在往下走。` : neg ? `用存好的钱花了 ${money(fromSaved)}，不算花超` : `每 100 块收入，存下 ${pct} 块`;
+  const say = dread ? `${span}，存款在往下走。` : neg ? `当期收入比普通支出少 ${exact(-realSaved)}` : `每 100 块收入，存下 ${pct} 块`;
   const w = clamp(-pct);
   const track = neg
     ? h('div', { class: 'sm-track neg', role: 'img', 'aria-label': `储蓄率 ${pct}%` },
@@ -3388,8 +3389,9 @@ function monthReportView(d, day, head, seg, navRow) {
         kpi('支出', exact(key.total)),
         kpi(key.saved >= 0 ? '存下' : '多花了', exact(Math.abs(key.saved)), key.saved < 0 ? 'warn' : ''),
         kpi('净资产', exact(key.net))),
+      r.st.fromSaved > 0 ? h('p', { class: 'muted small' }, `支出中有 ${exact(r.st.fromSaved)} 用的是以前留好的钱。`) : null,
       savingMeter(key.savingRate, {
-        plan: monthPlanRate(d, p), planLabel: '按预算花', realSaved: r.st.planSaved, fromSaved: r.st.fromSaved, key: p.start,
+        plan: monthPlanRate(d, p), planLabel: '按预算花', realSaved: r.st.planSaved, key: p.start,
         delta: withPrev && key.savingRate != null && prev.savingRate != null ? Math.round(key.savingRate * 100) - Math.round(prev.savingRate * 100) : null, deltaLabel: '比上月',
         note: r.ongoing && key.savingRate != null ? '这个月还没过完，后面还要花钱，会往下走一些。' : '',
       }),
@@ -3409,7 +3411,6 @@ function monthReportView(d, day, head, seg, navRow) {
   const s2 = repSection('收支',
     key.income || key.total ? waterfall([{ label: '收入', v: key.income, color: 'var(--sage)' },
       ...r.spend.filter((g) => g.v > 0 && g.id !== 'none').map((g) => ({ label: g.name, v: g.v, color: g.color })),
-      ...(split.saved.v >= 0.005 ? [{ label: '存好的', v: split.saved.v, color: NONE_SAVED_COLOR }] : []),
       ...(split.outside.v >= 0.005 ? [{ label: '预算外', v: split.outside.v, color: 'var(--g-none-strong)' }] : [])],
       { endLabel: key.saved >= 0 ? '存下' : '多花', title: '收支瀑布图' }) : null,
     noneRows(split),
@@ -3640,10 +3641,10 @@ async function writeLetter(p) {
   const inP = (day) => day && day >= p.start && day <= p.end;
   const lines = [
     `预算月：${p.label}${part.isPartial ? `（从 ${md(part.from)}开始记账，只记了一部分）` : ''}${p.summer ? '（暑假，没有收入）' : ''}。`,
-    `收入 ${Math.round(st.income)}，花销 ${Math.round(st.total)}，存下 ${Math.round(st.income - st.total)}${st.income ? `，储蓄率 ${Math.round(((st.income - st.total) / st.income) * 100)}%` : ''}。`,
+    `收入 ${Math.round(st.income)}，花销 ${Math.round(st.total)}，存下 ${Math.round(st.planSaved)}${st.income ? `，储蓄率 ${Math.round((st.planSaved / st.income) * 100)}%` : ''}。`,
     `各块花销 / 预算：${GROUPS.filter((g) => d.budget[g.id] || st.spent[g.id]).map((g) => `${g.name} ${Math.round(st.spent[g.id])} / ${Math.round((d.budget[g.id] || 0) * part.factor)}`).join('；')}。`,
     `花得最多的类别：${Object.entries(st.byCat).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([id, v]) => `${catName(id)} ${Math.round(v)}`).join('、') || '无'}。`,
-    prev ? `上个预算月：收入 ${Math.round(prev.income)}，花销 ${Math.round(prev.total)}，存下 ${Math.round(prev.income - prev.total)}。` : '这是第一个记账的月份，没有上个月可以比。',
+    prev ? `上个预算月：收入 ${Math.round(prev.income)}，花销 ${Math.round(prev.total)}，存下 ${Math.round(prev.planSaved)}。` : '这是第一个记账的月份，没有上个月可以比。',
     `这个月实现的心愿：${d.wishes.filter((w) => w.status === 'bought' && inP(w.boughtAt)).map((w) => w.name).join('、') || '无'}。`,
     `这个月的里程碑：${Object.values(d.milestones?.reached || {}).filter((x) => inP(x.at)).map((x) => x.text).join('、') || '无'}。`,
     `网站按规则给的建议：${monthSummary(d, p.end, usdRate()).advice}`,
@@ -3725,9 +3726,10 @@ function yearReportView(d, year, head, seg, navRow) {
         kpi('支出', exact(key.total)),
         kpi(key.saved >= 0 ? '存下' : '多花了', exact(Math.abs(key.saved)), key.saved < 0 ? 'warn' : ''),
         kpi(y.ongoing ? '净资产' : '年底净资产', exact(key.net))),
+      y.st.fromSaved > 0 ? h('p', { class: 'muted small' }, `支出中有 ${exact(y.st.fromSaved)} 用的是以前留好的钱。`) : null,
       savingMeter(key.savingRate, {
         plan: yearPlan(d).rate != null ? yearPlan(d).rate / 100 : null, planLabel: '计划', span: '这一年',
-        realSaved: y.st.income - y.st.total + y.st.fromSaved, fromSaved: y.st.fromSaved, key: String(year),
+        realSaved: y.st.planSaved, key: String(year),
         delta: prevYearRate(d, year, key.savingRate), deltaLabel: '比去年',
         note: y.ongoing && d.settings.summerMonths.length ? `一年里有 ${d.settings.summerMonths.length} 个月没有收入，那几个月会把它拉下来一些，计划已经算上了。` : '',
       }),
@@ -5011,7 +5013,7 @@ function lessons(d) {
     { id: 'rate', title: '储蓄率', sub: '比「存了多少」更重要的数', body: [
       '储蓄率 = 存下的钱 ÷ 收入。比如收入 8000、存下 4000，储蓄率就是 50%。',
       '为什么看它而不是看存了多少：收入会变，但储蓄率能直接说明你花钱的习惯。常见的建议是 20%，能到 30% 以上就很好。',
-      plan.rate != null ? `你的计划：全年储蓄率约 ${plan.rate}%。${lastSt && lastSt.income ? `上个预算月实际是 ${Math.round(((lastSt.income - lastSt.total) / lastSt.income) * 100)}%。` : '记满一个完整的预算月，就能看到实际的数。'}` : '在「预算」里填上每月正常收入，就能算出你的储蓄率。',
+      plan.rate != null ? `你的计划：全年储蓄率约 ${plan.rate}%。${lastSt && lastSt.income ? `上个预算月实际是 ${Math.round((lastSt.planSaved / lastSt.income) * 100)}%。` : '记满一个完整的预算月，就能看到实际的数。'}` : '在「预算」里填上每月正常收入，就能算出你的储蓄率。',
     ] },
     { id: 'need', title: '必要和想要', sub: '花钱的两种', body: [
       '必要：不花不行，但可以花得省一点，比如吃饭、日用品、交通。想要：不花也能活，但完全不花日子就太紧，比如奶茶、娱乐、喜欢的东西。',

@@ -209,6 +209,32 @@ def _(c):
     assert c.tx()[-1]["cny"] == 14
 
 
+@step("专项承担的扣费：首页和月报显示相同的存钱金额")
+def _(c):
+    p = c.page
+    original = c.data()
+    d = json.loads(json.dumps(original))
+    d.setdefault("goals", []).append({"id": "g-prepaid", "name": "测试专项", "target": 200, "createdAt": TODAY})
+    d["tx"] = [
+        {"id": "in", "type": "income", "date": TODAY, "account": "a-live", "amount": 100, "category": "i-salary"},
+        {"id": "fee", "type": "expense", "date": TODAY, "account": "a-live", "amount": 120, "category": "c-ai", "special": "g-prepaid", "prepaid": True},
+        {"id": "meal", "type": "expense", "date": TODAY, "account": "a-live", "amount": 20, "category": "c-lunch"},
+    ]
+    try:
+        c.repo.external_write("finance.json", json.dumps(d, ensure_ascii=False).encode())
+        c.go("#/")
+        p.reload()
+        expect(p.locator(".flow-line")).to_contain_text("存下 ¥80")
+        c.go("#/summary?mode=month")
+        expect(p.locator(".rep-kpi").filter(has_text="存下")).to_contain_text("¥80")
+        expect(p.locator(".sm-num")).to_have_text("80%")
+        expect(p.locator(".rep-kpi").filter(has_text="支出")).to_contain_text("¥140")
+    finally:
+        c.repo.external_write("finance.json", json.dumps(original, ensure_ascii=False).encode())
+        c.go("#/")
+        p.reload()
+
+
 @step("专项充值：一笔转账，先用专项，余额不足自动挂到同一项垫付")
 def _(c):
     p = c.page

@@ -271,6 +271,8 @@ export const ADJUST_CAT = 'c-adjust'; // 对账差额在「花在哪了」里的
 // wishFund：记账时勾了「用心愿基金的钱」的（2026-10-14 用户要的，小东西不用先放进心愿单），类别照常，从心愿基金能随便用的出
 export const isFromSaved = (data, t) => t.type === 'expense' && (Boolean(t.special) || Boolean(t.wishFund) || Boolean(bigFavorOf(data, t)) || t.category === 'c-wish');
 
+export const savedFromIncome = (income, total, fromSaved) => r2(income - total + fromSaved);
+
 export function periodStats(data, p) {
   const inP = data.tx.filter((t) => t.date >= p.start && t.date <= p.end);
   const spent = Object.fromEntries(GROUPS.map((g) => [g.id, 0]));
@@ -289,7 +291,7 @@ export function periodStats(data, p) {
   const total = Object.values(spent).reduce((a, b) => a + b, 0);
   const living = LIVING.reduce((s, g) => s + spent[g], 0);
   // saved：真实存下的；planSaved：判断存钱达标用的（以前留好的钱花的不算）
-  return { tx: inP, spent, byCat, income, total, living, saved: income - total, fromSaved, planSaved: income - total + fromSaved };
+  return { tx: inP, spent, byCat, income, total, living, saved: income - total, fromSaved, planSaved: savedFromIncome(income, total, fromSaved) };
 }
 
 // 不占预算的花销按来源分：心愿基金、专项、人情，其余按类别名（手续费、出差自付……），多的在前
