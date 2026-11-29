@@ -356,10 +356,13 @@ def _(c):
 def _(c):
     p = c.page
     d = c.data()
+    original = json.loads(json.dumps(d))
+    d.setdefault("goals", []).append({"id": "g-test-sub", "name": "测试订阅专项", "target": 100, "topUpAccount": "a-usd"})
     past = (date.today() - timedelta(days=40)).isoformat()
     for r in d["recurring"]:
         if r["id"] == "r-claude":
             r["since"] = past
+            r["prepaidGoal"] = "g-test-sub"
     c.repo.external_write("finance.json", json.dumps(d, ensure_ascii=False).encode())
     n = len(d["tx"])
     # 从 40 天前到今天，每月 6 号扣一次：一般是 1～2 次
@@ -368,10 +371,20 @@ def _(c):
     p.reload()
     c.wait_saved(n + expected)
     auto = [t for t in c.tx() if t.get("auto") == "r-claude"]
+    assert all(t.get("special") == "g-test-sub" and t.get("prepaid") for t in auto)
     assert auto and all(t["amount"] == 20 and t["cny"] == 140 for t in auto), auto
     p.reload()
     p.wait_for_timeout(1500)
     assert len([t for t in c.tx() if t.get("auto") == "r-claude"]) == len(auto), "重复记了"
+    restored = c.data()
+    restored["goals"] = original.get("goals", [])
+    for r in restored["recurring"]:
+        r.pop("prepaidGoal", None)
+    for t in restored["tx"]:
+        if t.get("special") == "g-test-sub":
+            del t["special"], t["prepaid"]
+    c.repo.external_write("finance.json", json.dumps(restored, ensure_ascii=False).encode())
+    p.reload()
 
 
 @step("花钱方式：预算在最上面，规矩折起来，一年能存多少；更多里只有一项")

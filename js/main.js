@@ -174,6 +174,7 @@ async function postRecurring() {
       for (const { r, date } of list) {
         data.tx.push({
           id: newId('t'), type: 'expense', date, account: r.account, amount: r.amount, category: r.category,
+          ...(r.prepaidGoal ? { special: r.prepaidGoal, prepaid: true } : {}),
           note: `${r.name}（自动）`, auto: r.id, createdAt: new Date().toISOString(),
           ...(isUsd(data, r.account) ? { cny: round2(r.amount * rate) } : {}),
         });
@@ -513,9 +514,9 @@ const EXPLAIN = {
     '月底才发现超支就晚了。每天看一眼节奏，偏快的时候少花两天就能拉回来；慢一点就是在多存钱。',
     `这个预算月生活预算 ${money(livingBudget(d) * partial(d, hl.period).factor)}，已经花了 ${money(hl.stats.living)}，还剩 ${money(hl.left)}，${x.text}。${x.action || ''}`,
   ],
-  saving: (x, hl, d) => [
-    `本月存钱 = 这个预算月的收入 − 花销。按计划是 ${money(d.settings.expectedIncome)} − ${money(budgetTotal(d))} = ${money(d.settings.expectedIncome - budgetTotal(d))}。`,
-    `「储蓄率」（存下的钱占收入的比例）是最能说明花钱习惯的一个数。常见的建议是存 20%。${yearPlan(d).rate != null ? `你的计划${d.settings.summerMonths.length ? `算上 ${d.settings.summerMonths.join('、')} 月没有收入，` : ''}全年约 ${yearPlan(d).rate}%。` : ''}`,
+  saving: (x, hl) => [
+    `本月正常收入 ${exact(hl.stats.income)}，减去由当月收入承担的花销 ${exact(hl.stats.total - hl.stats.fromSaved)}，存下 ${exact(hl.stats.planSaved)}。`,
+    `总支出 ${exact(hl.stats.total)}，其中 ${exact(hl.stats.fromSaved)} 用的是以前留好的钱。`,
     `${x.text}。`,
   ],
   owed: (x) => [
@@ -951,7 +952,7 @@ function txRow(t, onclick = null) {
   else { amount = exact(t.amount, cur); cls = 'muted'; }
   const where = t.type === 'transfer' || t.type === 'writeoff' ? null : t.account ? accName(t.account) : null;
   const topUpTag = t.topUp && [t.topUp.funded > 0 ? `专项 ${exact(t.topUp.funded)}` : '', t.topUp.advanced > 0 ? `垫付 ${exact(t.topUp.advanced)}` : ''].filter(Boolean).join(' · ');
-  const tag = topUpTag || { advance: '不算花销', repay: '不算收入', payback: '不算花销' }[t.type] || (t.wishFund ? '心愿基金' : null) || (t.what ? catName(t.category) : null) || (t.tax ? `被扣个税 ${exact(t.tax)}` : null);
+  const tag = topUpTag || (t.prepaid && t.special ? '专项充值承担' : null) || { advance: '不算花销', repay: '不算收入', payback: '不算花销' }[t.type] || (t.wishFund ? '心愿基金' : null) || (t.what ? catName(t.category) : null) || (t.tax ? `被扣个税 ${exact(t.tax)}` : null);
   return h('a', { class: 'tx', href: onclick ? '#' : txHref(t), onclick: onclick ? (e) => { e.preventDefault(); onclick(); } : null },
     h('span', { class: 'grow' }, txTitle(t),
       h('span', { class: 'muted small block' }, [t.date.slice(5).replace('-', '/'), where, tag, t.note].filter(Boolean).join(' · '))),
@@ -1390,6 +1391,7 @@ function addView(q) {
           if (!rec.tax) delete data.tx[i].tax;
           if (!rec.favor) delete data.tx[i].favor;
           if (!rec.special) delete data.tx[i].special;
+          if (rec.special !== old.special || rec.account !== old.account) delete data.tx[i].prepaid;
           if (!rec.wishFund) delete data.tx[i].wishFund;
           if (!rec.who) delete data.tx[i].who;
           if (old.topUp && !rec.topUp) delete data.tx[i].topUp;
@@ -5198,7 +5200,7 @@ function subMonthCard(d, t) {
   const budget = Number(d.budget?.sub) || 0;
   const rate = usdRate();
   const paid = st.tx.filter((x) => spendOf(d, x) > 0 && txGroup(d, x) === 'sub').sort((a, b) => a.date.localeCompare(b.date));
-  const coming = upcoming(d, t, daysBetween(t, p.end)).filter((u) => u.date <= p.end && u.r.day); // 年费按专项留钱，不算进这个月
+  const coming = upcoming(d, t, daysBetween(t, p.end)).filter((u) => u.date <= p.end && u.r.day && !u.r.prepaidGoal); // 年费按专项留钱，不算进这个月
   const comingCny = coming.reduce((s2, u) => s2 + u.r.amount * (isUsd(d, u.r.account) ? rate : 1), 0);
   const all = round2(st.spent.sub + comingCny);
   const left = round2(budget - all);
@@ -5220,7 +5222,7 @@ function subMonthCard(d, t) {
     h('h3', {}, '美元订阅的钱怎么走'),
     h('ol', { class: 'flow-steps' },
       h('li', {}, h('b', {}, '充值'), '：买礼品卡充进', accName(accs[0].id), '，记一笔「转账」。人民币换成美元，钱还是你的，不算花。'),
-      h('li', {}, h('b', {}, '扣款'), '：到扣款那天，网站自动记一笔订阅花销，按当天汇率折成人民币，算进上面的订阅预算。'),
+      h('li', {}, h('b', {}, '扣款'), '：到扣款那天，网站自动记一笔订阅花销，按当天汇率折成人民币，专项充值承担的扣款归到对应专项，其余算进订阅预算。'),
       h('li', {}, h('b', {}, '看余额'), '：只要美元余额够付下一笔就行，不够时首页会提醒提前充。')),
     accs.map(chargeFoot)) : null];
 }
@@ -5282,6 +5284,7 @@ function subsView() {
           await save(`${r ? '改' : '加'}订阅：${fields.name}`, (data) => {
             let x = r && data.recurring.find((y) => y.id === r.id);
             if (!x) { x = { id: newId('r'), category: 'c-member', since: today() }; data.recurring.push(x); }
+            if (yearly || x.account !== fields.account) delete x.prepaidGoal;
             Object.assign(x, fields);
             for (const k of Object.keys(x)) if (x[k] === undefined) delete x[k];
             syncYearlyGoal(data, x);
@@ -5315,6 +5318,7 @@ function subsView() {
         h('div', { class: 'grow' }, h('div', { class: 'wish-name' }, r.name),
           h('div', { class: 'muted small' }, r.day ? `每月 ${r.day} 号 · ${exact(r.amount, curOf(r.account))}` : `每年 ${md(`2000-${r.yearly}`)} · ${exact(r.amount, curOf(r.account))}`, r.account ? ` · ${accName(r.account)}` : '')),
         h('div', { class: 'wish-price' }, `${money(yearlyCost(d, r, rate))}/年`)),
+      r.prepaidGoal ? h('p', { class: 'muted small' }, `从${d.goals.find((g) => g.id === r.prepaidGoal)?.name || '专项'}充值的钱里扣`) : null,
       r.note ? h('p', { class: 'muted small' }, r.note) : null,
       h('div', { class: 'chips', role: 'group', 'aria-label': `${r.name} 还值吗` }, Object.entries(SUB_NOTE).map(([k, label]) => h('button', {
         type: 'button', class: `chip${notes[r.id] === k ? ' on' : ''}`, 'aria-pressed': String(notes[r.id] === k), onclick: () => mark(r, k),

@@ -40,6 +40,20 @@ const inc = (date, amount, category = 'i-salary', account = 'a-save') => ({ id: 
 const wish = (wid, price, extra = {}) => ({ id: wid, name: wid, price, createdAt: '2026-08-01', status: 'open', ...extra });
 const T = '2026-10-08';
 
+test('专项充值承担的订阅只从基金扣一次，普通订阅仍从本月收入出', () => {
+  const d = book();
+  d.goals = [{ id: 'fund', name: '软件基金', target: 100, createdAt: T }];
+  d.tx = [inc(T, 300), { type: 'transfer', date: T, amount: 80, account: 'a-save', to: 'a-live',
+    topUp: { goal: 'fund', funded: 80, advanced: 0 } },
+    ex(T, 70, 'c-member', { special: 'fund', prepaid: true }), ex(T, 20, 'c-member')];
+  const { stats, items } = m.health(d, T);
+  assert.equal(stats.saved, 210);
+  assert.equal(stats.planSaved, 280);
+  assert.equal(stats.spent.sub, 20);
+  assert.equal(m.specialSpent(d, 'fund'), 80);
+  assert.equal(items.find((x) => x.key === 'saving').value, m.money(280));
+});
+
 test('生活费结余进心愿基金；没有正在攒的大额心愿时全部进「能随便用」', () => {
   const d = book();
   d.tx = [ex('2026-08-05', 2000), ex('2026-09-05', 2100)];

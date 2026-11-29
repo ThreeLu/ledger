@@ -511,7 +511,7 @@ export function wishFunds(data, today) {
     } else if (t.type === 'expense') {
       if ((t.category === 'c-wish' && t.wishKind === 'small') || t.wishFund) push(t.date, 'smallWish', cny(t));
       else if (txGroup(data, t) === 'med') push(t.date, 'med', cny(t));
-      else if (t.special) push(t.date, 'special', cny(t), { id: t.special, budget: Number(data.goals.find((g) => g.id === t.special)?.target) || 0 });
+      else if (t.special && !t.prepaid) push(t.date, 'special', cny(t), { id: t.special, budget: Number(data.goals.find((g) => g.id === t.special)?.target) || 0 });
       else if (bigFavorOf(data, t)) push(t.date, 'special', cny(t), { id: `f:${t.favor}`, budget: Number(bigFavorOf(data, t).estimate) || 0 });
     } else if (t.type === 'writeoff') push(t.date, 'cover', cny(t));
   }
@@ -733,7 +733,7 @@ export function compareSpecialOrder(a, b) {
 export function specialSpent(data, id, through = null, exclude = null) {
   return r2(data.tx.filter((t) => t.id !== exclude && (!through || t.date <= through)).reduce((sum, t) => {
     if (t.topUp?.goal === id) return sum + t.topUp.funded;
-    return t.special === id ? sum + cny(t) : sum;
+    return t.special === id && !t.prepaid ? sum + cny(t) : sum;
   }, 0));
 }
 
@@ -889,7 +889,7 @@ export function budgetAdvice(data, today, rate = data.settings.usdRate) {
   }
   // 订阅：按登记的固定扣费算每月实际要多少
   // 年费按专项留钱，不算进订阅预算，这里只看每月扣的
-  const monthly = data.recurring.filter((r) => r.day);
+  const monthly = data.recurring.filter((r) => r.day && !r.prepaidGoal);
   const subs = monthly.reduce((sum, r) => sum + yearlyCost(data, r, rate), 0) / 12;
   const b = Number(data.budget.sub) || 0;
   if (monthly.length && Math.abs(roundUp(subs) - b) >= 50 && dismissed.sub !== cur) {
@@ -1077,7 +1077,7 @@ export function health(data, today, rate = data.settings.usdRate) {
   const projected = Math.max(st.income, expected) - Math.max(st.total - unplanned, monthly);
   const incomeIn = st.income >= expected;
   out.push({
-    key: 'saving', name: '本月存钱', value: money(st.saved), gauge: target > 0 && !p.summer && !part.isPartial ? Math.min(1, Math.max(0, projected / target)) : null, short: compactMoney(st.saved), unit: '已存',
+    key: 'saving', name: '本月存钱', value: money(st.planSaved), gauge: target > 0 && !p.summer && !part.isPartial ? Math.min(1, Math.max(0, projected / target)) : null, short: compactMoney(st.planSaved), unit: '已存',
     level: p.summer || part.isPartial || !expected ? 'good' : projected >= target * 0.9 ? 'good' : 'warn',
     text: !expected && !p.summer ? `这个预算月收入 ${money(st.income)}，花了 ${money(st.total)}（在「预算」里填每月正常收入，就能估月底能存多少）`
       : part.isPartial ? `从 ${md(part.from)}开始记账，这个预算月只记了一部分；${md(p.next)}起完整统计`
