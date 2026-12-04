@@ -235,6 +235,43 @@ def _(c):
         p.reload()
 
 
+@step("人情专项回请：从预留款记实际金额，保存后结清")
+def _(c):
+    p = c.page
+    original = c.data()
+    d = json.loads(json.dumps(original))
+    d["accounts"][0]["opening"] += 50000
+    d.setdefault("people", []).append({"id": "p-meal", "name": "测试同学"})
+    d.setdefault("favors", []).append({"id": "f-meal", "person": "p-meal", "dir": "owe", "status": "open",
+                        "text": "请我吃饭", "estimate": 450, "date": TODAY, "due": TODAY})
+    try:
+        c.repo.external_write("finance.json", json.dumps(d, ensure_ascii=False).encode())
+        c.go("#/goals")
+        p.reload()
+        label = "用预留的 450 元回请"
+        expect(p.get_by_role("link", name=label)).to_have_attribute("href", "#/add?favor=f-meal")
+        c.go("#/people")
+        p.get_by_role("link", name=label).click()
+        expect(p.get_by_label("金额", exact=True)).to_have_value("")
+        expect(p.get_by_role("group", name="还的人情").get_by_role("button", name="测试同学 · 请我吃饭")).to_have_attribute("aria-pressed", "true")
+        p.get_by_role("group", name="账户", exact=True).get_by_role("button", name="生活费卡").click()
+        p.get_by_label("金额", exact=True).fill("315.50")
+        expect(p.get_by_text("本次从测试同学的人情专项支出 ¥315.50，记好后这次人情就还清了。")).to_be_visible()
+        assert c.data()["favors"][-1]["status"] == "open"
+        p.get_by_role("button", name="记好了").click()
+        c.wait_saved(len(d["tx"]) + 1)
+        saved = c.data()
+        tx = saved["tx"][-1]
+        assert (tx["favor"], tx["amount"], tx["category"], tx["account"]) == ("f-meal", 315.50, "c-social", "a-live")
+        assert saved["favors"][-1]["status"] == "done" and saved["favors"][-1]["doneTx"] == tx["id"]
+        c.go("#/person/p-meal")
+        expect(p.get_by_role("link", name=label)).to_have_count(0)
+    finally:
+        c.repo.external_write("finance.json", json.dumps(original, ensure_ascii=False).encode())
+        c.go("#/")
+        p.reload()
+
+
 @step("专项充值：一笔转账，先用专项，余额不足自动挂到同一项垫付")
 def _(c):
     p = c.page

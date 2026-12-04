@@ -6,7 +6,7 @@ import {
   receivables, claimStatus, personStatus, needsReconcile, CLAIM_REMIND_DAYS, PERSON_REMIND_DAYS, budgetAdvice,
   isBigWish, wishFunds, bigWishPlan, expiredDrops, forgetDrops, restoreWish, coolingLeft, closedPeriods, WISH_KEEP, WISH_SEED, WISH_CAP,
   savingsMap, livingLeft, RECONCILE_DAYS, medTarget, FREE_KEEP, FAMILY_STEP, txGroup, spendOf, daysBetween, parseYmd, ADJUST_CAT, isLivingAccount,
-  specialSpent, topUpSplit, isFromSaved,
+  specialSpent, topUpSplit, isFromSaved, bigFavorOf,
   taxYear, taxSeason, TAX_TO, subReviewDue, yearlyCost, yearlySubs, FAVOR_CATEGORIES, GIFT_IN, giftsWith, openFavors, holidayFavors, socialPlan, favorDue, yearlyDue, goalsPaid, noneParts, noneLine, noneSplit, plannedSoFar, onPace,
 } from './money.js';
 import { holidayLine } from './cal.js';
@@ -1047,6 +1047,21 @@ function addView(q) {
   // 和别人有关：AA（我先付，别人欠我）/ 别人帮我付的（我欠别人）
   const aa = { people: new Set(), newPeople: [], my: '', myTouched: false };
   const splitHint = h('div', { class: 'muted small split-hint' });
+  const favorHint = h('p', { class: 'small price-memo', 'aria-live': 'polite' });
+  const drawFavorHint = () => {
+    const favor = st.type === 'expense' && bigFavorOf(d, st);
+    favorHint.textContent = '';
+    if (!favor || st.split === 'paidby' || st.wishFund) return;
+    const source = `${personName(favor.person)}的人情专项`;
+    const amount = num(st.split === 'aa' ? aa.my : st.amount);
+    if (!(amount > 0) || !Number.isFinite(amount)) {
+      favorHint.textContent = st.split === 'aa' ? '' : `从${source}出，填这次实际付的钱。`;
+      return;
+    }
+    const cost = round2(isUsd(d, st.account) ? amount * usdRate() : amount);
+    const extra = round2(cost - favor.estimate);
+    favorHint.textContent = `本次从${source}支出 ${exact(cost)}，记好后这次人情就还清了。${extra > 0 ? `比预计多 ${exact(extra)}。` : ''}`;
+  };
   const myInput = h('input', { inputmode: 'decimal', 'aria-label': '我那份', oninput: (e) => { aa.my = e.target.value; aa.myTouched = true; drawSplit(); } });
   const drawSplit = () => {
     if (st.split !== 'aa') return;
@@ -1054,6 +1069,7 @@ function addView(q) {
     const n = num(st.amount) || 0;
     if (!aa.myTouched) { aa.my = String(k ? round2(n / (k + 1)) : n); myInput.value = aa.my; }
     const my = num(aa.my) || 0;
+    drawFavorHint();
     splitHint.textContent = k
       ? `其他 ${k} 人各约 ${exact(round2((n - my) / k))}，记成他们欠你的（不算你的花销）；你那份 ${exact(my)} 算花销。帮人代买就把「我那份」填 0。`
       : '选一下和谁 AA（可以多选）。';
@@ -1063,7 +1079,7 @@ function addView(q) {
   const box = h('div', {});
   let toTouched = Boolean(editing);
   const amountInput = h('input', { class: 'amount-input', inputmode: 'decimal', placeholder: '0', 'aria-label': '金额', value: st.amount,
-    oninput: (e) => { st.amount = e.target.value; drawHint(); syncTo(); drawSplit(); drawMemo(); if (st.type === 'transfer') drawTopUpHint(); if (st.wishFund) drawFundHint(); } });
+    oninput: (e) => { st.amount = e.target.value; drawHint(); syncTo(); drawFavorHint(); drawSplit(); drawMemo(); if (st.type === 'transfer') drawTopUpHint(); if (st.wishFund) drawFundHint(); } });
   const toAmountInput = h('input', { inputmode: 'decimal', 'aria-label': '到账金额', value: st.toAmount, oninput: (e) => { st.toAmount = e.target.value; toTouched = true; } });
   // 人民币 → 美元（充值 Apple ID）：到账金额先按汇率估一个，自己改过就不再自动改
   const crossCurrency = () => st.type === 'transfer' && st.to && account(d, st.to).currency !== account(d, st.account).currency;
@@ -1173,9 +1189,10 @@ function addView(q) {
       h('input', { type: 'date', value: st.date, 'aria-label': '日期', onchange: (e) => { st.date = e.target.value || today(); } }),
       h('input', { placeholder: '备注（选填）', value: st.note, 'aria-label': '备注', oninput: (e) => { st.note = e.target.value; drawMemo(); } })));
     parts.push(h('div', { class: 'actions sticky' },
-      st.type === 'expense' ? memo : null, // 上次的价格：放在按钮上面，点之前正好看到
+      favorHint, st.type === 'expense' ? memo : null, // 上次的价格：放在按钮上面，点之前正好看到
       h('button', { onclick: submit }, editing ? '保存' : '记好了'),
       editing ? h('button', { class: 'danger', onclick: remove }, '删除') : null));
+    drawFavorHint();
     box.replaceChildren(...parts);
     drawHint();
   };
@@ -1212,7 +1229,7 @@ function addView(q) {
     fundHint.className = `small fund-hint ${left < 0 ? 'warn-text' : 'muted'}`;
   };
   const wishFundSection = () => {
-    if (st.split !== 'none' || AUTO_CATEGORIES.includes(st.category)) { st.wishFund = false; return []; }
+    if ((bigFavorOf(d, st) && !editing?.wishFund) || st.split !== 'none' || AUTO_CATEGORIES.includes(st.category)) { st.wishFund = false; return []; }
     const left = wishFundLeft();
     if (left <= 0 && !st.wishFund) return [];
     drawFundHint();
@@ -2518,7 +2535,13 @@ function favorDoneSheet(f) {
   });
 }
 
-function favorRow(f, { withName = false } = {}) {
+function favorSpendLink(goal) {
+  const label = goal.have > 0 ? `用预留的 ${exact(goal.have, '')} 元回请` : '从人情专项回请';
+  return h('a', { class: 'button small secondary', href: `#/add?favor=${encodeURIComponent(goal.favor)}` }, label);
+}
+
+function favorRow(f, { withName = false, specials = [] } = {}) {
+  const goal = specials.find((g) => g.favor === f.id);
   const done = f.status === 'done';
   const tx = done && f.doneTx ? store.data.tx.find((t) => t.id === f.doneTx) : null;
   const how = done ? [`${md(f.doneAt)}还了`, tx ? `${txTitle(tx)} ${exact(cny(tx))}` : f.doneNote].filter(Boolean).join(' · ') : null;
@@ -2527,7 +2550,8 @@ function favorRow(f, { withName = false } = {}) {
     h('button', { type: 'button', class: 'grow favor-text', onclick: () => favorSheet({ favor: f }) },
       withName ? h('b', {}, `${personName(f.person)} · `) : null, f.text,
       h('span', { class: 'muted small block' }, [md(f.date), f.cost ? `${f.dir === 'owe' ? '他' : '你'}花了 ${money(f.cost)}` : null, !done && f.estimate ? `预计要准备 ${money(f.estimate)}${f.estimate >= FAVOR_BIG ? '（专项存款）' : ''} · ${f.due ? `${md(f.due)}要用` : `${md(favorDue(f, today()))}前后`}` : null, how].filter(Boolean).join(' · '))),
-    done ? null : h('button', { type: 'button', class: 'link small', onclick: () => favorDoneSheet(f) }, '还了'));
+    done ? null : h('button', { type: 'button', class: 'link small', onclick: () => favorDoneSheet(f) }, goal ? '没花钱还了' : '还了'),
+    goal ? h('div', { class: 'favor-action' }, favorSpendLink(goal)) : null);
 }
 
 function favorsCard(list, title, opts) {
@@ -2550,7 +2574,7 @@ function peopleView() {
       h('div', { class: 'muted small' }, '别人一共欠你'), bigMoney(list.reduce((s, x) => s + Math.max(0, x.net), 0)),
       rc.iOwe ? h('div', { class: 'small warn-text' }, `你欠别人 ${money(rc.iOwe)}`) : h('div', { class: 'muted small' }, '你不欠谁钱')),
     socialCard(),
-    favorsCard(open.filter((f) => f.dir === 'owe'), '我欠的人情', { withName: true }),
+    favorsCard(open.filter((f) => f.dir === 'owe'), '我欠的人情', { withName: true, specials: savingsMap(d, today(), usdRate()).specials }),
     favorsCard(open.filter((f) => f.dir === 'owed'), '别人欠我的人情', { withName: true }),
     h('p', { class: 'center' }, h('button', { class: 'secondary', onclick: () => favorSheet() }, '记一个人情')),
     list.length ? [h('div', { class: 'section-title' }, '和谁有来往'), h('div', { class: 'group' }, list.map((x) => {
@@ -2571,6 +2595,7 @@ function personView(id) {
   const p = d.people.find((x) => x.id === id);
   if (!p) return notFound();
   const ps = personStatus(d, id);
+  const specials = savingsMap(d, today(), usdRate()).specials;
   const favors = d.favors.filter((f) => f.person === id).sort((a, b) => (a.status === 'done') - (b.status === 'done') || b.date.localeCompare(a.date));
   const record = (type, title, hint, amount) => moneySheet({
     title, hint, amount, accountLabel: type === 'repay' ? '钱到了哪个账户' : '从哪个账户出',
@@ -2592,7 +2617,7 @@ function personView(id) {
       h('button', { class: 'secondary', onclick: () => record('payback', `还给${p.name}`, '不算花销：那笔花销在他帮你付的时候已经算过了。', Math.max(0, -ps.net)) }, '我还他钱'),
       h('button', { class: 'secondary', onclick: () => record('advance', `借给${p.name} / 帮他付`, '不算你的花销，记成他欠你的。') }, '借给他')),
     h('div', { class: 'section-title' }, '人情'),
-    favors.length ? h('div', { class: 'card favor-list' }, favors.map((f) => favorRow(f))) : null,
+    favors.length ? h('div', { class: 'card favor-list' }, favors.map((f) => favorRow(f, { specials }))) : null,
     h('p', { class: 'center' }, h('button', { class: 'link small', onclick: () => favorSheet({ person: id }) }, '+ 记一个人情')),
     giftsWith(d, id).length ? [h('div', { class: 'section-title' }, '礼尚往来'), h('div', { class: 'card tx-list' }, giftsWith(d, id).sort(txOrder).map((t) => txRow(t)))] : null,
     ps.tx.length ? [h('div', { class: 'section-title' }, '钱'), h('div', { class: 'card tx-list' }, [...ps.tx].sort(txOrder).map((t) => txRow(t, txActions(t))))]
@@ -5404,6 +5429,7 @@ function goalsView() {
       x.spent ? h('div', { class: 'muted small' }, `已经花了 ${money(x.spent)} / ${money(x.budget)}`) : null,
       etas[x.id] ? h('p', { class: `small ${etas[x.id].short ? 'soon' : 'muted'}` }, etas[x.id].text)
         : x.short > 0 ? h('p', { class: 'small soon' }, `按现在每月能存的，到时候会差 ${money(x.short)}`) : null,
+      x.kind === 'favor' ? favorSpendLink(x) : null,
       x.kind === 'goal' ? h('div', { class: 'wish-actions' }, h('span', { class: 'grow' }),
         h('button', { class: 'link', onclick: () => edit(d.goals.find((g) => g.id === x.id)) }, '改'),
         h('button', { class: 'link', onclick: () => finish(x, 'cancelled') }, '不用了'),
