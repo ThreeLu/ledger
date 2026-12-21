@@ -33,6 +33,7 @@ export function purposesAt(data, day, rate) {
     ['自由存款', m.free.have],
     ['心愿基金', Math.max(0, m.wish.total)],
     ['生活费还剩', m.living],
+    ['预付余额', m.restricted],
   ].map(([name, v]) => ({ name, v: r2(v) }));
 }
 

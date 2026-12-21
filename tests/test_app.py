@@ -272,6 +272,47 @@ def _(c):
         p.reload()
 
 
+@step("年度预付：新卡转入、自动记费、生成下一期")
+def _(c):
+    p = c.page
+    original = c.data()
+    d = json.loads(json.dumps(original))
+    y = date.today().year
+    d["accounts"].extend([
+        {"id": "bank", "name": "测试银行", "currency": "CNY", "opening": 900},
+        {"id": "limited", "name": "测试余额", "currency": "CNY", "opening": 52, "restricted": True},
+    ])
+    d["prepaidPlans"] = [{"id": "sample", "name": "测试预付", "account": "limited", "amount": 8,
+                          "category": "c-special", "since": f"{y}-01-01", "until": f"{y+1}-12-31",
+                          "day": date.today().day, "topUpDay": "12-15"}]
+    d["goals"] = [{"id": f"y-sample-{y}", "name": f"{y} 年测试预付", "target": 96,
+                   "topUpAccount": "limited", "annualTopUp": True, "yearly": "sample",
+                   "yearlyYear": y, "by": f"{y-1}-12-15", "createdAt": TODAY}]
+    c.repo.external_write("finance.json", json.dumps(d, ensure_ascii=False).encode())
+    try:
+        p.reload()
+        n = len(d["tx"]) + date.today().month
+        c.wait_saved(n)
+        assert c.tx()[-1]["prepaid"] and c.tx()[-1]["special"] == f"y-sample-{y}"
+        c.go("#/money")
+        expect(p.locator(".jar", has_text="测试预付")).to_be_visible()
+        c.go("#/goals")
+        p.get_by_role("button", name="记充值", exact=True).click()
+        expect(p.get_by_label("金额", exact=True)).to_have_value("96")
+        p.get_by_role("group", name="转出账户").get_by_text("测试银行").click()
+        p.get_by_role("button", name="记好了").click()
+        c.wait_saved(n + 1)
+        t = c.tx()[-1]
+        assert (t["type"], t["account"], t["to"], t["topUp"]["funded"]) == ("transfer", "bank", "limited", 96)
+        assert c.data()["goals"][-1]["yearlyYear"] == y + 1
+        c.go("#/accounts")
+        expect(p.get_by_text("测试余额", exact=True)).to_be_visible()
+    finally:
+        c.repo.external_write("finance.json", json.dumps(original, ensure_ascii=False).encode())
+        c.go("#/")
+        p.reload()
+
+
 @step("专项充值：一笔转账，先用专项，余额不足自动挂到同一项垫付")
 def _(c):
     p = c.page

@@ -11,7 +11,7 @@
 
 import {
   periodFor, shiftPeriod, partial, periodStats, budgetTotal, savingsMap, specialList, summerGoal,
-  yearlySubs, planCategory, medTarget, FREE_KEEP, FAMILY_STEP, addDays, compareSpecialOrder,
+  yearlySubs, prepaidYears, planCategory, medTarget, FREE_KEEP, FAMILY_STEP, addDays, compareSpecialOrder,
 } from './money.js';
 import { nextLunar } from './cal.js';
 
@@ -26,6 +26,12 @@ export function dueEvents(data, today, until, rate) {
     if (x.kind === 'summer' || !(x.target > 0) || !x.by) continue;
     const date = x.by < today ? today : x.by;
     if (date <= until) out.push({ id: x.id, name: x.name, amount: x.target, date, yearly: x.yearly || null, kind: x.kind, earmarked: x.earmarked });
+  }
+  for (const plan of data.prepaidPlans || []) {
+    for (const g of prepaidYears(plan)) {
+      if (g.by > today && g.by <= until && !data.goals.some((x) => x.id === g.id))
+        out.push({ id: g.id, name: g.name, amount: g.target, date: g.by, yearly: g.yearly, kind: 'yearly' });
+    }
   }
   const y0 = Number(today.slice(0, 4));
   for (const it of [...(data.yearly || []), ...yearlySubs(data, rate)]) {

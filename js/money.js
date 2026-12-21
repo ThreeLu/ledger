@@ -224,7 +224,7 @@ export function delta(tx, accountId) {
 
 export function balance(data, accountId, upTo = null) {
   const a = account(data, accountId);
-  let b = Number(a?.opening) || 0;
+  let b = upTo && a?.openedOn > upTo ? 0 : Number(a?.opening) || 0;
   for (const t of data.tx) if (!upTo || t.date <= upTo) b += delta(t, accountId);
   return Math.round(b * 100) / 100;
 }
@@ -253,7 +253,7 @@ export function txGroup(data, t) {
   return category(data, t.category)?.group || 'daily';
 }
 // 生活费卡这边（存钱卡、美元账户以外的人民币账户）
-export const isLivingAccount = (data, id) => { const a = account(data, id); return Boolean(a) && a.id !== data.settings.floorAccount && a.currency !== 'USD'; };
+export const isLivingAccount = (data, id) => { const a = account(data, id); return Boolean(a) && !a.restricted && a.id !== data.settings.floorAccount && a.currency !== 'USD'; };
 // 算不算一笔花销、算多少（人民币）：支出、报不回的垫付；对账时生活费卡这边少了的差额（漏记的，2026-10-08 用户选的）也算成日常花销
 // 对账（2026-10-14 起和卡无关）：一次对账的几笔差额带同一个 rec，加起来少了的记在其中一笔的 spend 上，算漏记的日常花销；
 // 多了的不算收入，直接进存款。以前按卡算的老差额（没有 rec）还按老规矩：生活费卡这边少了的算花销
@@ -342,6 +342,8 @@ export const livingBudget = (data) => LIVING.reduce((s, g) => s + (Number(data.b
 // 从 from（含）到 to（含）之间，一个每月扣费该扣的日子
 export function chargeDates(r, from, to) {
   const out = [];
+  if (r.until && to > r.until) to = r.until;
+  if (r.until && r.since && from < r.since) from = r.since;
   if (!r.day || from > to) return out;
   let d = parseYmd(from);
   d.setDate(1);
@@ -358,10 +360,13 @@ export function chargeDates(r, from, to) {
 // 该自动记、还没记的扣费（since 之后、lastPosted 之后、今天及以前）
 export function duePostings(data, today) {
   const out = [];
-  for (const r of data.recurring) {
+  for (const r of [...data.recurring, ...(data.prepaidPlans || [])]) {
     if (r.remindOnly || !r.day || !r.account) continue;
     const from = r.lastPosted ? addDays(r.lastPosted, 1) : r.since || today;
-    for (const date of chargeDates(r, from, today)) out.push({ r, date });
+    for (const date of chargeDates(r, from, today)) {
+      const goal = r.topUpDay ? `y-${r.id}-${date.slice(0, 4)}` : r.prepaidGoal;
+      out.push({ r, date, ...(goal ? { prepaidGoal: goal } : {}) });
+    }
   }
   return out;
 }
@@ -741,9 +746,9 @@ export function specialSpent(data, id, through = null, exclude = null) {
 
 // 充值按人民币实际转出金额分摊，只记一笔转账。差额另外列入待报销。
 export function topUpSplit(data, goal, amount, exclude = null) {
-  const left = goal.status ? 0 : Math.max(0, r2(goal.target - specialSpent(data, goal.id, null, exclude)));
+  const left = goal.status && !goal.annualTopUp ? 0 : Math.max(0, r2(goal.target - specialSpent(data, goal.id, null, exclude)));
   const funded = r2(Math.min(amount, left));
-  return { goal: goal.id, funded, advanced: r2(amount - funded) };
+  return { goal: goal.id, funded, advanced: goal.annualTopUp ? 0 : r2(amount - funded) };
 }
 
 // 专项存款：暑假生活费、300 以上的人情（自动）、自己加的（毕业过渡金……）。
@@ -758,6 +763,7 @@ export function specialList(data, today) {
   }
   for (const g of data.goals || []) {
     if (g.status === 'done' || g.status === 'cancelled') continue;
+    if (g.annualTopUp && data.prepaidPlans?.some((p) => p.id === g.yearly && p.until < today)) continue;
     const spent = specialSpent(data, g.id, today);
     out.push({ ...g, kind: 'goal', budget: Number(g.target) || 0, spent, target: r2(Math.max(0, (Number(g.target) || 0) - spent)) });
   }
@@ -772,8 +778,50 @@ export const yearlySubs = (data, rate = data.settings.usdRate) => data.recurring
   return { id: r.id, name: r.name, amount: r2(r.amount * (isUsd(data, r.account) ? rate : 1)), category: r.category, month, day, note: r.note || '' };
 });
 
+// 按服务年度命名，上一年预充。预测和实际生成共用同一组有限日期。
+export function prepaidYears(plan) {
+  const years = [];
+  for (let y = Number(plan.since.slice(0, 4)); y <= Number(plan.until.slice(0, 4)); y++) {
+    const target = r2(plan.amount * chargeDates(plan, `${y}-01-01`, `${y}-12-31`).length);
+    if (target) years.push({ id: `y-${plan.id}-${y}`, name: `${y} 年${plan.name}`, target,
+      yearly: plan.id, yearlyYear: y, by: `${y - 1}-${plan.topUpDay}`, annualTopUp: true, topUpAccount: plan.account });
+  }
+  return years;
+}
+
+// 改小或删除充值后恢复上一期，收回尚未使用的下一期。
+export function syncTopUps(data, today) {
+  for (const plan of data.prepaidPlans || []) {
+    let open = false;
+    for (const year of prepaidYears(plan)) {
+      const g = data.goals.find((x) => x.id === year.id);
+      if (!g || g.status === 'cancelled') continue;
+      const paid = specialSpent(data, g.id, today);
+      if (paid >= g.target - 0.005) {
+        if (!g.status) Object.assign(g, { status: 'done', doneAt: today });
+      } else if (open && !paid) {
+        data.goals = data.goals.filter((x) => x !== g);
+      } else {
+        delete g.status;
+        delete g.doneAt;
+        open = true;
+      }
+    }
+  }
+  data.goals.push(...yearlyDue(data, today).filter((g) => g.annualTopUp));
+}
+
 export function yearlyDue(data, today) {
   const out = [];
+  for (const plan of data.prepaidPlans || []) {
+    if (today > plan.until) continue;
+    for (const year of prepaidYears(plan)) {
+      const g = data.goals.find((x) => x.id === year.id);
+      if (g?.status) continue;
+      if (!g) out.push({ ...year, createdAt: today });
+      break;
+    }
+  }
   const y0 = Number(today.slice(0, 4));
   for (const it of [...(data.yearly || []), ...yearlySubs(data)]) {
     const amount = Number(it.amount) || 0;
@@ -795,7 +843,7 @@ export function yearlyDue(data, today) {
 
 // 专项已经花够了，就算办完了（记那笔花销以后自己办完，不用再点）
 export function goalsPaid(data, today) {
-  return (data.goals || []).filter((g) => Number(g.target) > 0 && !g.status && !g.topUpAccount
+  return (data.goals || []).filter((g) => Number(g.target) > 0 && !g.status && (!g.topUpAccount || g.annualTopUp)
     && specialSpent(data, g.id, today) >= (Number(g.target) || 0) - 0.005).map((g) => g.id);
 }
 
@@ -819,7 +867,9 @@ export function savingsMap(data, today, rate = data.settings.usdRate) {
   const rc = receivables(data);
   const all = r2(totalAssets(data, rate));
   const living = Math.max(0, livingLeft(data, today));
-  const bal = r2(all - Math.max(0, wish.total) - living); // 存款这边有多少
+  const restricted = r2(data.accounts.filter((a) => a.restricted).reduce((v, a) =>
+    v + Math.max(0, balance(data, a.id, today)) * (a.currency === 'USD' ? rate : 1), 0));
+  const bal = r2(all - restricted - Math.max(0, wish.total) - living); // 存款这边有多少
   let pool = r2(bal + rc.toMe - rc.iOwe); // 别人欠我的先当作还在，我欠别人的先扣掉
   const total = pool;
   const take = (want) => { const have = r2(Math.max(0, Math.min(pool, want))); pool = r2(pool - have); return have; };
@@ -844,7 +894,7 @@ export function savingsMap(data, today, rate = data.settings.usdRate) {
   // 封存只封真在卡里的：别人还欠我的不算
   const cash = r2(pool - rc.toMe);
   const sealable = cash >= FREE_KEEP + FAMILY_STEP ? Math.floor((cash - FREE_KEEP) / FAMILY_STEP) * FAMILY_STEP : 0;
-  return { all, living, bal, toMe: r2(rc.toMe), iOwe: r2(rc.iOwe), total, family, emergency, medical, specials, free, sealable, wish };
+  return { all, restricted, living, bal, toMe: r2(rc.toMe), iOwe: r2(rc.iOwe), total, family, emergency, medical, specials, free, sealable, wish };
 }
 
 // ---------- 预算调整建议 ----------
@@ -1159,6 +1209,17 @@ export function health(data, today, rate = data.settings.usdRate) {
       level: 'warn', text: '每 3 个月看一眼：每个订阅还值不值',
       action: '订阅该体检了：到「更多 → 订阅」看一眼每个还用不用、能不能降档。',
     });
+  }
+
+  for (const plan of data.prepaidPlans || []) {
+    if (today >= addDays(plan.until, -30) && today <= addDays(plan.until, 30)) {
+      out.push({ key: `expiry-${plan.id}`, name: `${plan.name}套餐`, value: md(plan.until),
+        level: 'warn', text: `${plan.until} 到期`, action: `请确认${plan.name}新资费，${plan.until} 后停止自动记账。` });
+      continue;
+    }
+    const g = data.goals.find((x) => x.yearly === plan.id && !x.status);
+    if (g && g.by <= addDays(today, 14)) out.push({ key: `reload-${g.id}`, name: g.name, value: md(g.by),
+      level: 'warn', text: '待充值', action: `请核对余额，充值后到专项记转账，还差 ${money(g.target - specialSpent(data, g.id))}。` });
   }
 
   // 年费提醒（只提醒，不自动记）

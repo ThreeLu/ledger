@@ -12,6 +12,8 @@
 
 ## 数据格式（finance.json）
 
+- 限期预付用 `prepaidPlans`，含 id、name、account、category、amount（月费）、day、since、until、topUpDay（上一年的 MM-DD）和 lastPosted。按服务年生成一个 annualTopUp 专项，转账完成后滚动，打开账本补记到期月费，到期前后 30 天首页提醒。账户 restricted 余额计入净资产，不参与存款分配，openedOn 之前不计期初余额。
+
 - 自建专项可设置 `earmarked: true`，用于已经到账的专款。在家庭存款、应急底线和医疗备用金之后，先留专款，再按用款日分配普通专项。专款可以没有用款日。
 - 专项可配置 `topUpAccount`。从人民币账户转入该账户时，可以选择用专项充值。账本只存一条转账，`topUp: { goal, funded, advanced }` 记录分摊，`claim` 关联差额的充值垫付。每月订阅可用 `prepaidGoal` 指向充值专项，自动扣费从原账户记实际支出并带 `special` 和 `prepaid: true`。这笔扣费计入报表总支出，专项余额只在充值或原垫付时扣一次。首页「本月存钱」显示 `planSaved`。余额用完后仍可选这个专项，后续充值全额进入垫付；结清充值垫付时无需再记一次花销。
 

@@ -40,6 +40,51 @@ const inc = (date, amount, category = 'i-salary', account = 'a-save') => ({ id: 
 const wish = (wid, price, extra = {}) => ({ id: wid, name: wid, price, createdAt: '2026-08-01', status: 'open', ...extra });
 const T = '2026-10-08';
 
+test('限期预付按服务年滚动，专用余额不再分配，扣费不重复扣专项', () => {
+  const d = book();
+  const plan = { id: 'sample', name: '服务', account: 'limited', amount: 8, day: 5,
+    category: 'c-special', since: '2027-01-05', until: '2029-12-05', topUpDay: '12-12' };
+  d.prepaidPlans = [plan];
+  const free = m.savingsMap(d, T).free.have;
+  d.accounts.push({ id: 'limited', currency: 'CNY', restricted: true, openedOn: T, opening: 52 });
+  assert.equal(m.balance(d, 'limited', '2026-09-01'), 0);
+  assert.equal(m.savingsMap(d, T).free.have, free);
+  const charges = m.duePostings(d, '2031-01-01');
+  assert.equal(charges.length, 36);
+  assert.equal(charges[12].prepaidGoal, 'y-sample-2028');
+  assert.equal(ah.dueEvents(d, T, '2031-01-01', 7).length, 3);
+  assert.ok(m.health(d, '2029-11-20').items.some((x) => x.key === 'expiry-sample'));
+  d.goals = m.yearlyDue(d, T);
+  for (let i = 0; i < 3; i++) {
+    const g = d.goals[i];
+    assert.equal(g.target, 96);
+    assert.equal(m.topUpSplit(d, g, 110).advanced, 0);
+    assert.equal(g.name, `${2027 + i} 年服务`);
+    const t = { id: 'transfer' + i, type: 'transfer', date: g.by, account: 'a-save', to: 'limited',
+      amount: 96, topUp: m.topUpSplit(d, g, 96) };
+    d.tx.push(t);
+    m.syncTopUps(d, g.by);
+    assert.equal(m.balance(d, 'limited'), 148);
+    if (!i) {
+      d.tx.pop();
+      m.syncTopUps(d, g.by);
+      assert.equal(d.goals.length, 1);
+      assert.ok(!g.status);
+      d.tx.push(t);
+      m.syncTopUps(d, g.by);
+    }
+    for (const { date, prepaidGoal } of charges.slice(i * 12, (i + 1) * 12))
+      d.tx.push(ex(date, 8, 'c-special', { account: 'limited', special: prepaidGoal, prepaid: true }));
+    assert.equal(m.specialSpent(d, g.id), 96);
+    assert.equal(m.balance(d, 'limited'), 52);
+    assert.equal(rp.yearReport(d, 2027 + i, 7, '2030-01-01').st.total, 96);
+  }
+  assert.equal(d.goals.length, 3);
+  assert.ok(d.goals.every((g) => g.status === 'done'));
+  plan.lastPosted = plan.until;
+  assert.deepEqual(m.duePostings(d, '2031-01-01'), []);
+});
+
 test('专项充值承担的订阅只从基金扣一次，普通订阅仍从本月收入出', () => {
   const d = book();
   d.goals = [{ id: 'fund', name: '软件基金', target: 100, createdAt: T }];
