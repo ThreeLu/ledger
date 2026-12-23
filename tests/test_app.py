@@ -223,14 +223,17 @@ def _(c):
         p.reload()
         expect(p.locator(".flow-line")).to_contain_text("存下 ¥900")
         c.go("#/add")
+        p.get_by_role("group", name="账户", exact=True).get_by_role("button", name="存钱卡", exact=True).click()
         p.get_by_label("金额", exact=True).fill("3800")
         p.locator(".special-chips").get_by_role("button", name="测试设备").click()
         expect(p.get_by_role("button", name="数码设备", exact=True)).to_have_class(re.compile("on"))
         p.get_by_role("button", name="记好了").click()
         c.wait_saved(2)
         assert c.tx()[-1]["category"] == "c-device"
+        assert c.tx()[-1]["account"] == "a-save"
         c.go("#/")
-        expect(p.locator(".flow-line")).to_contain_text("存下 ¥900")
+        expect(p.locator(".flow-line")).to_contain_text("花了 ¥0 · 存下 ¥900")
+        expect(p.locator(".flow-saved")).to_contain_text("专项 ¥3,800")
         c.go("#/summary?mode=month")
         expect(p.locator(".rep-kpi").filter(has_text="存下")).to_contain_text("¥900")
         expect(p.locator(".rep-kpi").filter(has_text="支出")).to_contain_text("¥3,800")
@@ -1772,11 +1775,11 @@ def _(c):
     expect(c.recent("食堂午饭").nth(2)).to_be_visible()  # 新数据读到了
     c.go("#/add")
     p.get_by_role("button", name="午餐", exact=True).first.click()
-    expect(p.locator(".price-memo")).to_contain_text("上次")
+    expect(p.locator(".price-memo.muted")).to_contain_text("上次")
     p.get_by_label("备注").fill("食堂午饭")
-    expect(p.locator(".price-memo")).to_contain_text("最近 3 次平均 ¥15")
+    expect(p.locator(".price-memo.muted")).to_contain_text("最近 3 次平均 ¥15")
     p.get_by_label("金额", exact=True).fill("40")
-    expect(p.locator(".price-memo")).to_contain_text("这次比平时贵一些")
+    expect(p.locator(".price-memo.muted")).to_contain_text("这次比平时贵一些")
     # 里程碑：收到一大笔钱，总资产跨过好几个整数
     d = c.data()
     d["tx"].append({"id": "bigincome", "type": "income", "date": TODAY, "account": "a-save", "amount": 100000, "category": "i-other", "note": "测试", "createdAt": "2020-01-01T00:00:00Z"})
@@ -2229,7 +2232,7 @@ def _(c):
     assert t["wishFund"] is True and t["category"] == "c-drink" and t["amount"] == 20, t
     # 首页和周总结写清是心愿基金的钱（不说成手续费、出差自付），首页进度条和周总结一样：紫色是花了多少
     c.go("#/")
-    expect(p.locator(".legend")).to_contain_text("心愿基金")
+    expect(p.locator(".flow-saved")).to_contain_text("心愿基金")
     expect(p.get_by_text(re.compile(r"另有 ¥[\d,.]+ (是心愿基金的钱，不占预算|不占预算：.*心愿基金)"))).to_be_visible()
     expect(p.locator(".spend-left .time-fill.wh-fill")).to_be_visible()
     c.go("#/summary?mode=week")

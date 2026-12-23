@@ -592,8 +592,10 @@ function flowCard(st, part, title = '这个月的钱') {
   const kept = Math.max(0, st.planSaved);
   return h('div', { class: 'card' },
     h('h3', {}, title),
-    h('div', { class: 'flow-line' }, `收入 ${money(st.income)} · 花了 ${money(st.total)}${st.income ? ` · 存下 ${exact(st.planSaved)}` : ''}`),
-    st.fromSaved > 0 ? h('p', { class: 'muted small' }, `总支出中有 ${exact(st.fromSaved)} 由以前留好的钱承担。`) : null,
+    h('div', { class: 'flow-line' }, `收入 ${money(st.income)} · 花了 ${money(round2(st.total - st.fromSaved))}${st.income ? ` · 存下 ${exact(st.planSaved)}` : ''}`),
+    st.fromSaved > 0 ? h('p', { class: 'muted small flow-saved' },
+      '另用预留款 · ' + noneParts(store.data, st.tx.filter((t) => isFromSaved(store.data, t)))
+        .map((x) => x.name + ' ' + exact(x.v)).join('、')) : null,
     h('div', { class: 'stack' },
       segs.filter((x) => x.v > 0).map((x) => h('span', { style: `width:${(x.v / base) * 100}%;background:${x.color}`, title: x.name })),
       kept > 0 ? h('span', { style: `width:${(kept / base) * 100}%;background:var(--g-food)`, title: '存下' }) : null),
