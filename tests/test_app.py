@@ -209,6 +209,37 @@ def _(c):
     assert c.tx()[-1]["cny"] == 14
 
 
+@step("数码设备专项自动选类别，支出计入月报且日常存钱不变")
+def _(c):
+    p = c.page
+    original = c.data()
+    d = json.loads(json.dumps(original))
+    d.setdefault("goals", []).append({"id": "g-device", "name": "测试设备", "category": "c-device",
+                                      "target": 3800, "earmarked": True, "createdAt": TODAY})
+    d["tx"] = [{"id": "in", "type": "income", "date": TODAY, "account": "a-live", "amount": 900, "category": "i-salary"}]
+    try:
+        c.repo.external_write("finance.json", json.dumps(d, ensure_ascii=False).encode())
+        c.go("#/")
+        p.reload()
+        expect(p.locator(".flow-line")).to_contain_text("存下 ¥900")
+        c.go("#/add")
+        p.get_by_label("金额", exact=True).fill("3800")
+        p.locator(".special-chips").get_by_role("button", name="测试设备").click()
+        expect(p.get_by_role("button", name="数码设备", exact=True)).to_have_class(re.compile("on"))
+        p.get_by_role("button", name="记好了").click()
+        c.wait_saved(2)
+        assert c.tx()[-1]["category"] == "c-device"
+        c.go("#/")
+        expect(p.locator(".flow-line")).to_contain_text("存下 ¥900")
+        c.go("#/summary?mode=month")
+        expect(p.locator(".rep-kpi").filter(has_text="存下")).to_contain_text("¥900")
+        expect(p.locator(".rep-kpi").filter(has_text="支出")).to_contain_text("¥3,800")
+    finally:
+        c.repo.external_write("finance.json", json.dumps(original, ensure_ascii=False).encode())
+        c.go("#/")
+        p.reload()
+
+
 @step("专项承担的扣费：首页和月报显示相同的存钱金额")
 def _(c):
     p = c.page

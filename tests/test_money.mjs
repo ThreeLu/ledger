@@ -40,6 +40,23 @@ const inc = (date, amount, category = 'i-salary', account = 'a-save') => ({ id: 
 const wish = (wid, price, extra = {}) => ({ id: wid, name: wid, price, createdAt: '2026-08-01', status: 'open', ...extra });
 const T = '2026-10-08';
 
+test('老账本补齐数码设备，专项支付只进总支出', () => {
+  const d = book();
+  d.categoryVersion = 6;
+  d.categories = d.categories.filter(c => c.id !== 'c-device');
+  m.migrate(d);
+  assert.equal(m.category(d, 'c-device').name, '数码设备');
+  d.goals.push({ id: 'device', target: 3800, status: 'done', doneAt: T });
+  const before = m.health(d, T);
+  d.tx.push(ex(T, 3800, 'c-device', { special: 'device' }));
+  const after = m.health(d, T);
+  assert.equal(after.stats.total, 3800);
+  assert.equal(after.stats.byCat['c-device'], 3800);
+  assert.equal(after.left, before.left);
+  assert.equal(after.stats.planSaved, before.stats.planSaved);
+  assert.deepEqual(after.overGroups, before.overGroups);
+});
+
 test('限期预付按服务年滚动，专用余额不再分配，扣费不重复扣专项', () => {
   const d = book();
   const plan = { id: 'sample', name: '服务', account: 'limited', amount: 8, day: 5,

@@ -1215,13 +1215,26 @@ function addView(q) {
       }, `${personName(f.person)} · ${f.text}`)))];
   };
   // 专项存款（自己加的，比如毕业过渡金）：这笔是给那件事花的 → 从专项出，不占当月预算
+  const usableGoalCategory = (g) => d.categories.find((c) =>
+    c.id === g.category && c.kind === 'expense' && !c.hidden && !AUTO_CATEGORIES.includes(c.id));
   const specialSection = () => {
     const list = d.goals.filter((g) => g.id === editing?.special || (!g.status && !g.annualTopUp && (!g.topUpAccount || specialSpent(d, g.id) < g.target)));
     if (!list.length || st.favor) { st.special = ''; return []; }
     return [h('div', { class: 'label-sm' }, '算在哪个专项里（选填，不占这个月的预算）'),
       h('div', { class: 'chips special-chips', role: 'group', 'aria-label': '算在哪个专项里' }, list.map((g) => h('button', {
         type: 'button', class: `chip${st.special === g.id ? ' on' : ''}`, 'aria-pressed': String(st.special === g.id),
-        onclick: () => { st.special = st.special === g.id ? '' : g.id; if (st.special) { st.wishFund = false; if (!st.category) st.category = 'c-special'; } draw(); },
+        onclick: () => {
+          st.special = st.special === g.id ? '' : g.id;
+          if (st.special) {
+            st.wishFund = false;
+            if (!st.category) {
+              const cat = usableGoalCategory(g);
+              st.category = cat?.id || 'c-special';
+              st.sub = cat?.sub || null;
+            }
+          }
+          draw();
+        },
       }, g.name)))];
   };
   // 用心愿基金的钱（2026-10-14 用户要的）：小东西不用先放进心愿单再买，记账时勾上就从心愿基金能随便用的出，不占这个月预算
