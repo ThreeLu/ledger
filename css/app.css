@@ -1110,3 +1110,17 @@ button.rep-cal-day.on { box-shadow: 0 0 0 2px var(--text); }
 .hero > .summary .saving-rate b small { font-size: 13px; margin-left: 1px; color: var(--muted); font-weight: 500; }
 .hero > .summary .summary-text { flex-basis: 100%; }
 .hero > .summary.plain .summary-title { color: var(--muted); font-weight: 500; }
+
+/* 财务复盘 */
+.review-page .card { overflow-wrap:anywhere; }
+.review-page summary { cursor:pointer; font-weight:600; padding:4px 0; }
+.review-page details .card { box-shadow:none; background:transparent; margin:8px 0; padding:6px 0; }
+.review-page details[open]>summary { margin-bottom:12px; }
+.review-page .form { margin:14px 0; }
+.review-page .actions { display:flex; flex-wrap:wrap; gap:8px; }
+.review-page select,.review-page textarea { max-width:100%; width:100%; font:inherit; }
+.review-figure { font-size:30px; font-weight:600; font-variant-numeric:tabular-nums; }
+.review-pair { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 0; font-size:14px; }
+.review-pair b { flex-shrink:0; font-variant-numeric:tabular-nums; }
+.review-entry { margin:12px 0; padding-top:10px; border-top:1px solid var(--line); }
+.review-text { white-space:pre-line; line-height:1.7; }

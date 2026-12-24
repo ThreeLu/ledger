@@ -17,7 +17,11 @@ jobs:
           python-version: "3.12"
       - run: pip install playwright openpyxl
       - run: python -m playwright install --with-deps chromium
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - run: node tests/test_money.mjs
+      - run: node tests/test_review.mjs
       - run: node tests/test_sim.mjs
       - run: python tests/test_app.py
       - if: failure()

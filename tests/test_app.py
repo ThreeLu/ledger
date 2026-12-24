@@ -423,13 +423,17 @@ def _(c):
     expect(p.locator(".big-num")).to_be_visible()
     p.locator(".cell", has_text="生活费卡").click()
     p.get_by_role("button", name="校准").click()
-    p.get_by_label("实际余额").fill("480")
+    real = round(c.balance("a-live") + 321, 2)
+    p.get_by_label("实际余额").fill(str(real))
     n = len(c.tx())
     p.locator(".sheet").get_by_role("button", name="校准").click()
+    expect(p.locator(".sheet")).to_contain_text("对账差额超过 ¥300")
+    assert len(c.tx()) == n
+    p.locator(".sheet").get_by_role("button", name="直接对账").click()
     c.wait_saved(n + 1)
     t = c.tx()[-1]
-    # 生活费卡：500 − 充校园卡 200 − 手续费 1 − 充 Apple ID 140 = 159，实际 480 → 差额 +321
-    assert t["type"] == "adjust" and t["amount"] == 321 and c.balance("a-live") == 480, t
+    assert t["type"] == "adjust" and t["amount"] == 321 and c.balance("a-live") == real, t
+    assert t["rec"] and t["date"] == TODAY and "spend" not in t, t
     expect(p.locator(".tx", has_text="对账差额")).to_be_visible()
 
 
@@ -683,7 +687,7 @@ def _(c):
     assert c.repo.read(docs[1]["file"]) is None
 
 
-@step("对账：随时对、和卡无关；挪了没记的只改余额，少了算漏记的花销，多了直接进存款；14 天没对提醒")
+@step("对账：挪了没记的只改余额，多了直接进存款，14 天没对提醒")
 def _(c):
     p = c.page
     d = c.data()
@@ -700,16 +704,14 @@ def _(c):
     # 一边少一边多：挪了没记
     p.get_by_label("生活费卡实际余额").fill(str(round(live - 30, 2)))
     p.get_by_label("微信实际余额").fill(str(round(wechat + 30, 2)))
-    expect(p.locator(".rec-live")).to_contain_text("挪了没记")
-    # 再改：一共少了 12.5
-    p.get_by_label("微信实际余额").fill(str(round(wechat + 17.5, 2)))
-    expect(p.locator(".rec-live")).to_contain_text("一共少了 ¥12.50")
+    expect(p.locator(".rec-live")).to_contain_text(re.compile("只.*余额"))
     n = len(c.tx())
     p.get_by_role("button", name="对完了").click()
     c.wait_saved(n + 2)
     adj = c.tx()[-2:]
     assert all(t["type"] == "adjust" and t["rec"] == adj[0]["rec"] for t in adj), adj
-    assert sum(t.get("spend", 0) for t in adj) == 12.5 and next(t for t in adj if t["account"] == "a-live").get("spend") == 12.5, adj
+    assert all("spend" not in t and t["date"] == TODAY for t in adj), adj
+    assert sorted(t["amount"] for t in adj) == [-30, 30], adj
     assert c.data()["lastReconciled"] == TODAY
     p.wait_for_function("location.hash === '#/'")
     expect(p.locator(".health-tile", has_text="对账")).to_have_count(0)
@@ -717,12 +719,90 @@ def _(c):
     c.go("#/reconcile")
     expect(p.locator(".reconcile-sub, .page-head")).to_contain_text("上次是")
     p.get_by_label("存钱卡实际余额").fill(str(round(c.balance("a-save") + 50, 2)))
-    expect(p.locator(".rec-live")).to_contain_text("一共多了 ¥50")
+    expect(p.locator(".rec-live")).to_contain_text("¥50")
+    expect(p.locator(".rec-live")).to_contain_text("存款")
     n = len(c.tx())
     p.get_by_role("button", name="对完了").click()
     c.wait_saved(n + 1)
     t = c.tx()[-1]
     assert t["amount"] == 50 and "spend" not in t, t
+
+
+@step("对账：折成人民币后按净差额提醒，心愿基金留 100，生活预算不变")
+def _(c):
+    p = c.page
+    original = c.data()
+    # 上月结余 350，今天划给大额心愿 100，可用 250。实际只记了一顿 30 元的午饭。
+    prev = period_start(period_start(date.today()) - timedelta(days=1)).isoformat()
+    d = dict(original, openingDate=prev, lastReconciled="", recurring=[], wishTrail=[], budgetVersions={},
+             budget={"food": 350, "daily": 0, "free": 0, "look": 0, "sub": 0},
+             wishes=[{"id": "w-test", "name": "画板", "price": 900, "createdAt": prev, "status": "open", "saveStart": TODAY}],
+             tx=[{"id": "lunch", "type": "expense", "date": TODAY, "account": "a-campus", "amount": 30, "category": "c-lunch"}])
+    try:
+        c.repo.external_write("finance.json", json.dumps(d, ensure_ascii=False).encode())
+        c.go("#/wishes")
+        p.reload(wait_until="networkidle")
+        fund = p.locator(".wish-fund .big-num")
+        expect(fund).to_have_text("¥250")
+        live, usd = c.balance("a-live"), c.balance("a-usd")
+        c.go("#/reconcile")
+        # 少 370.01 元，多 10 美元，净少 300.01 元。选择查漏记时不落账、不改对账日。
+        p.get_by_label("生活费卡实际余额").fill(str(round(live - 370.01, 2)))
+        p.get_by_label("Apple ID实际余额").fill(str(usd + 10))
+        expect(p.locator(".rec-live")).to_contain_text("¥300.01")
+        p.get_by_role("button", name="对完了").click()
+        sheet = p.locator(".sheet")
+        expect(sheet).to_contain_text("对账差额超过 ¥300")
+        sheet.screenshot(path=ART / "reconcile-alert.png")
+        sheet.get_by_role("button", name="去查漏记").click()
+        p.wait_for_function("location.hash === '#/bills'")
+        assert c.tx() == d["tx"] and not c.data()["lastReconciled"]
+
+        # 少一分钱就不用确认。两笔同时写，只扣心愿基金可动的 150。
+        c.go("#/reconcile")
+        p.get_by_label("生活费卡实际余额").fill(str(live - 370))
+        p.get_by_label("Apple ID实际余额").fill(str(usd + 10))
+        expect(p.locator(".rec-live")).to_contain_text("心愿基金")
+        expect(p.locator(".rec-live")).to_contain_text("存款")
+        p.locator(".rec-top-card").screenshot(path=ART / "reconcile-preview.png")
+        p.get_by_role("button", name="对完了").click()
+        p.wait_for_function("location.hash === '#/'")
+        expect(sheet).to_have_count(0)
+        c.wait_saved(3)
+        adj = c.tx()[1:]
+        assert adj[0]["rec"] == adj[1]["rec"] and all(t["date"] == TODAY and "spend" not in t for t in adj), adj
+        assert next(t for t in adj if t["account"] == "a-usd")["cny"] == 70, adj
+        assert c.balance("a-live") == live - 370 and c.balance("a-usd") == usd + 10
+        expect(p.locator(".spend-left .spend-text .big-num")).to_have_text("¥320")
+        c.go("#/summary?mode=month")
+        expect(p.locator(".rep-adjustment")).to_contain_text("对账净差额 −¥300")
+        p.locator("button.rep-cal-day").last.click()
+        expect(p.locator(".rep-cal-pick")).to_have_text(re.compile(r" · ¥30$"))
+        c.go("#/summary?mode=year")
+        expect(p.locator(".rep-adjustment")).to_contain_text("对账净差额 −¥300")
+        c.go("#/wishes")
+        expect(fund).to_have_text("¥100")
+        p.locator(".wish-fund").get_by_role("button", name="来源 ›").click()
+        expect(sheet.locator(".fund-rows")).to_contain_text("对账差额−¥150")
+        expect(sheet.locator(".fund-rows")).to_contain_text("攒给大额心愿−¥100")
+        sheet.get_by_role("button", name="关上").click()
+
+        # 多了 300.01 元也要提醒。选择直接对账只加存款，不补心愿基金。
+        c.go("#/reconcile")
+        p.get_by_label("微信实际余额").fill(str(round(c.balance("a-wechat") + 300.01, 2)))
+        p.get_by_role("button", name="对完了").click()
+        expect(sheet).to_contain_text("对账差额超过 ¥300")
+        sheet.get_by_role("button", name="直接对账").click()
+        c.wait_saved(4)
+        assert c.tx()[-1]["amount"] == 300.01
+        p.wait_for_function("location.hash === '#/'")
+        c.go("#/wishes")
+        expect(fund).to_have_text("¥100")
+    finally:
+        c.data()
+        c.repo.external_write("finance.json", json.dumps(original, ensure_ascii=False).encode())
+        c.go("#/")
+        p.reload(wait_until="networkidle")
 
 
 @step("总结：周（每天柱状图、环形图、和上周比、最大几笔）、月（曲线、每月存下、总资产、建议）")
@@ -748,7 +828,8 @@ def _(c):
     food = next(x["id"] for x in d["categories"] if x.get("group") == "food" and x["kind"] == "expense")
     acc = d["accounts"][0]["id"]
     monday = date.today() - timedelta(days=date.today().weekday())
-    for i, (day, amt) in enumerate([(monday, 88), (monday - timedelta(days=3), 50)]):
+    d["openingDate"] = (monday - timedelta(days=7)).isoformat()
+    for i, (day, amt) in enumerate([(monday, 88), (monday - timedelta(days=7), 50)]):
         d["tx"].append({"id": f"wk{i}", "type": "expense", "date": day.isoformat(), "account": acc, "amount": amt, "category": food, "note": "", "createdAt": f"{day.isoformat()}T12:00:00Z"})
     try:
         c.repo.external_write("finance.json", json.dumps(d, ensure_ascii=False).encode())
@@ -757,7 +838,7 @@ def _(c):
         expect(head.locator(".big-num")).to_have_text(re.compile(r"^¥[\d,]+(\.\d\d)?$"))
         expect(head.locator(".wh-tag")).to_have_text(re.compile("节奏正常|花得有点快|下周收一收"))
         expect(head.locator(".time-legend")).to_contain_text("计划 ¥")
-        expect(head.locator(".hero-foot")).to_contain_text("上周 ¥")
+        expect(head.locator(".hero-foot")).to_contain_text("上周同期 ¥" if date.today().weekday()<6 else "上周 ¥")
         head.screenshot(path=str(ART / "week-head.png"))
         # 午饭和晚饭：格子（校园卡 = 学校里，别的卡带点）、三个数、每顿的分布、学校里 / 外面；这一周有下周和这个预算月的预测、早餐
         camp = next((a["id"] for a in d["accounts"] if a["id"] == "a-campus"), None) or d["accounts"][-1]["id"]
@@ -1057,16 +1138,14 @@ def _(c):
     prev = period_start(cur - timedelta(days=1))
     d = c.data()
     d["openingDate"] = prev.isoformat()
+    d["budgetVersions"] = {prev.isoformat():dict(d["budget"])}  # 补造上月时明确上月预算
     d["tx"].append({"id": "lastpay", "type": "income", "date": prev.isoformat(), "account": "a-save", "amount": 8000, "category": "i-salary", "note": "上个月", "createdAt": "2020-01-01T00:00:00Z"})
-    # 预算月头 7 天对的账，差额记在上个预算月最后一天（少了的算漏记的花销）；午饭少记这么多，上个月一共还是花 2400
-    leak = sum(t.get("spend", 0) for t in d["tx"] if prev.isoformat() <= t["date"] < cur.isoformat() and t["type"] == "adjust")
-    d["tx"].append({"id": "lastmonth", "type": "expense", "date": prev.isoformat(), "account": "a-live", "amount": 2400 - leak, "category": "c-lunch", "note": "上个月", "createdAt": "2020-01-01T00:00:00Z"})
+    d["tx"].append({"id": "lastmonth", "type": "expense", "date": prev.isoformat(), "account": "a-live", "amount": 2400, "category": "c-lunch", "note": "上个月", "createdAt": "2020-01-01T00:00:00Z"})
     for w in d["wishes"]:
         if w["name"] == "降噪耳机":
             w["createdAt"] = prev.isoformat()
     living_before = sum(t["amount"] for t in d["tx"] if prev.isoformat() <= t["date"] < cur.isoformat() and t["type"] == "expense"
                         and t["category"] not in ("c-ai", "c-soft", "c-member", "c-fee", "c-trip", "c-wish"))
-    living_before += leak
     c.repo.external_write("finance.json", json.dumps(d, ensure_ascii=False).encode())
     c.repo.external_write("config/ai.json", json.dumps({"deepseek": {"key": "sk-test", "model": "deepseek-flash"}}).encode())
     p.reload()
@@ -1775,11 +1854,12 @@ def _(c):
     expect(c.recent("食堂午饭").nth(2)).to_be_visible()  # 新数据读到了
     c.go("#/add")
     p.get_by_role("button", name="午餐", exact=True).first.click()
-    expect(p.locator(".price-memo.muted")).to_contain_text("上次")
+    memo = p.locator(".price-memo:visible")  # 人情提示也用这个样式，没选人情时是空的
+    expect(memo).to_contain_text("上次")
     p.get_by_label("备注").fill("食堂午饭")
-    expect(p.locator(".price-memo.muted")).to_contain_text("最近 3 次平均 ¥15")
+    expect(memo).to_contain_text("最近 3 次平均 ¥15")
     p.get_by_label("金额", exact=True).fill("40")
-    expect(p.locator(".price-memo.muted")).to_contain_text("这次比平时贵一些")
+    expect(memo).to_contain_text("这次比平时贵一些")
     # 里程碑：收到一大笔钱，总资产跨过好几个整数
     d = c.data()
     d["tx"].append({"id": "bigincome", "type": "income", "date": TODAY, "account": "a-save", "amount": 100000, "category": "i-other", "note": "测试", "createdAt": "2020-01-01T00:00:00Z"})
@@ -1950,6 +2030,8 @@ def fake_externals(page):
         system = body["messages"][0]["content"]
         LAST_AI.clear()
         LAST_AI.append(body)
+        if "做个人财务复盘" in system:
+            return route.fulfill(json={"choices":[{"message":{"content":json.dumps({"text":"测试复盘","idea":"核对这笔钱"})}}]})
         if "模拟交易" in system:
             ans = {"questions": ["如果明天跌了 5%，你会怎么做？"]} if '"questions"' in system else {"text": "十月你买卖了一只股票，理由是「一直在涨」。\n想一想：涨了才买，是你一贯的想法吗？"}
             return route.fulfill(json={"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(ans, ensure_ascii=False)}}]})
@@ -2232,7 +2314,9 @@ def _(c):
     assert t["wishFund"] is True and t["category"] == "c-drink" and t["amount"] == 20, t
     # 首页和周总结写清是心愿基金的钱（不说成手续费、出差自付），首页进度条和周总结一样：紫色是花了多少
     c.go("#/")
-    expect(p.locator(".flow-saved")).to_contain_text("心愿基金")
+    # 收入分配图只画本月收入负担的花销，心愿基金在预算下面按来源单列。
+    expect(p.locator(".legend")).not_to_contain_text("心愿基金")
+    expect(p.get_by_text(re.compile(r"总支出中有 ¥[\d,.]+ 由以前留好的钱承担"))).to_be_visible()
     expect(p.get_by_text(re.compile(r"另有 ¥[\d,.]+ (是心愿基金的钱，不占预算|不占预算：.*心愿基金)"))).to_be_visible()
     expect(p.locator(".spend-left .time-fill.wh-fill")).to_be_visible()
     c.go("#/summary?mode=week")
@@ -2487,6 +2571,47 @@ def _(c):
         c.go(tab)
         expect(p.locator(".page-head").first).to_be_visible()
         expect(p.locator(".back-btn")).to_have_count(0)
+
+
+@step("财务复盘：授权、跨站、记忆、回测与统一钱包")
+def review_test(c):
+    c.page.clock.set_fixed_time(TODAY + "T12:00:00")
+    p = c.page
+    c.repo.external_write("config/ai.json", json.dumps({"deepseek":{"key":"sk-test"}}).encode())
+    data = c.data()
+    data["openingDate"] = (date.today()-timedelta(days=100)).isoformat()
+    data["tx"].append({"id":"example","account":"a-live","type":"expense","category":"c-breakfast","note":"测试早餐","amount":8,"date":TODAY})
+    c.repo.external_write("finance.json", json.dumps(data).encode())
+    p.route("**/life-data/contents/life.json*", lambda r: r.fulfill(json={"days":{TODAY:{"stress":3,"note":"禁止外发"}},"private":{"name":"禁止外发"}}))
+    c.go("#/more")
+    p.reload()
+    p.locator(".cell",has_text="财务复盘").first.click()
+    expect(p.locator(".review-figure")).to_be_visible()
+    p.get_by_text("导入私人偏好",exact=True).click()
+    p.get_by_label("私人偏好文件").set_input_files({"name":"sample.json","mimeType":"application/json","buffer":json.dumps({"version":1,"memory":["先考虑基本生活"]}).encode()})
+    expect(p.get_by_text("启用统一钱包与现金分配",exact=True)).to_have_count(0)
+    p.get_by_text("长期记忆",exact=False).first.click()
+    p.get_by_text("添加记忆",exact=True).click()
+    p.get_by_label("记忆内容").first.fill("优先保留通勤费")
+    p.get_by_text("保存记忆",exact=True).first.click()
+    p.get_by_text("开启深度分析",exact=True).click()
+    expect(p.locator(".review-text").first).to_contain_text("测试复盘")
+    sent=json.dumps(LAST_AI[0],ensure_ascii=False)
+    assert "测试早餐" in sent and "优先保留通勤费" in sent and "禁止外发" not in sent and "stress" in sent,sent[-400:]
+    p.screenshot(path=ART/"review.png",full_page=True)
+    p.get_by_text("关闭深度分析",exact=True).click()
+    p.get_by_text("资金分配规则",exact=True).click()
+    expect(p.get_by_text("启用统一钱包与现金分配",exact=True)).to_have_count(0)
+    expect(p.get_by_text("已于",exact=False).first).to_be_attached()
+    p.get_by_text("一年无收入测算",exact=True).click()
+    p.get_by_label("城市 1每月必要开销").fill("3000")
+    p.get_by_text("保存测算",exact=True).click()
+    expect(p.get_by_text("城市 1 · 可维持",exact=False)).to_be_attached()
+    assert c.data()["walletFrom"] == TODAY
+    c.go("#/wishes")
+    expect(p.locator(".wish-fund")).to_be_visible()
+    c.go("#/money")
+    expect(p.locator(".money-total")).to_be_visible()
 
 
 def main():

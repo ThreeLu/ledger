@@ -1,8 +1,8 @@
 // 每周 / 每月总结要用的数：按天、按组、累计曲线、最近几个月的趋势，以及一条建议。纯计算。
 
 import {
-  GROUPS, LIVING, periodFor, shiftPeriod, periodStats, savedFromIncome, partial, livingBudget, budgetTotal, totalAssets,
-  receivables, cny, category, addDays, parseYmd, ymd, money, md, txGroup, spendOf, isFromSaved, isLump, ADJUST_CAT, PACE_SLACK, plannedSoFar, onPace, wishFunds,
+  GROUPS, budgetAt, LIVING, periodFor, shiftPeriod, periodStats, savedFromIncome, partial, livingBudget, budgetTotal, totalAssets,
+  receivables, cny, category, addDays, parseYmd, ymd, money, md, txGroup, spendOf, isFromSaved, isLump, PACE_SLACK, plannedSoFar, onPace, wishFunds,
 } from './money.js';
 
 const groupOf = (data, t) => txGroup(data, t);
@@ -29,7 +29,7 @@ export function rangeStats(data, from, to) {
     if (v) {
       byGroup[groupOf(data, t)] += v;
       if (isFromSaved(data, t)) fromSaved += v;
-      const c = (byCat[t.type === 'adjust' ? ADJUST_CAT : t.category || ''] ||= { v: 0, n: 0 });
+      const c = (byCat[t.category || ''] ||= { v: 0, n: 0 });
       c.v += v; c.n += 1;
     }
     else if (t.type === 'income') { if (isLump(data, t)) lump += cny(t); else income += cny(t); }
@@ -68,14 +68,16 @@ export function topSpends(data, from, to, n = 3) {
 // 一个预算月里每天的生活预算（开始记账那个月按天数折算）
 export function dailyBudget(data, p) {
   const part = partial(data, p);
-  return part.days ? (livingBudget(data) * part.factor) / part.days : 0;
+  return part.days ? (livingBudget({...data,budget:budgetAt(data,p.start)}) * part.factor) / part.days : 0;
 }
 
 export function weekSummary(data, day, now = ymd(new Date())) {
   const w = weekOf(day);
   const st = rangeStats(data, w.start, w.end);
   const prevW = weekOf(addDays(w.start, -1));
-  const prev = rangeStats(data, prevW.start, prevW.end);
+  const compareEnd = w.start<=now && now<w.end ? addDays(now,-7) : prevW.end;
+  const canCompare = !data.openingDate || data.openingDate <= prevW.start;
+  const prev = rangeStats(data, prevW.start, compareEnd);
   const perDay = dailyBudget(data, periodFor(data, w.start));
   // 开始记账之前的那几天不算计划（第一周只算记账以后的天数）
   const counted = (x) => !data.openingDate || x >= data.openingDate;
@@ -89,7 +91,7 @@ export function weekSummary(data, day, now = ymd(new Date())) {
   const headline = !st.total ? '这周还没有花销记录。'
     : ongoing ? `这周生活花了 ${money(st.living)}，${diff < 0 ? `还能花 ${money(-diff)}` : `超了 ${money(diff)}`}`
       : `这周生活花了 ${money(st.living)}，${Math.abs(diff) < plan * 0.05 ? '和计划差不多' : diff < 0 ? `比计划少 ${money(-diff)}` : `比计划多 ${money(diff)}`}`;
-  return { ...w, st, prev, perDay, plan, soFar, ongoing, diff, pace, headline, days: dailyLiving(data, w.start, 7), top: topSpends(data, w.start, w.end), prevLabel: prevW.label };
+  return { ...w, st, prev, canCompare, perDay, plan, soFar, ongoing, diff, pace, headline, days: dailyLiving(data, w.start, 7), top: topSpends(data, w.start, w.end), prevLabel: prevW.label };
 }
 
 // 预算月里生活花销的累计曲线和「按计划该花多少」的直线
@@ -109,7 +111,7 @@ export function cumulative(data, p) {
 // 月初 → 月底、中间每一类进出；省下率 = 生活费省下的 ÷ 生活预算（这个月过完才有）；最近 6 个月每月多了 / 少了多少、月底多少
 export const WISH_FLOW = [
   ['saved', '生活费省下'], ['jobs', '兼职收入的三成'], ['back', '大额心愿退回'],
-  ['over', '生活费超支扣回'], ['cover', '帮专项、看病补'], ['wish', '买心愿'], ['toBig', '攒给大额心愿'], ['toFree', '满一万转去存款'],
+  ['over', '生活费超支扣回'], ['cover', '帮专项、看病补'], ['reconcile', '对账差额'], ['wish', '买心愿'], ['toBig', '攒给大额心愿'], ['toFree', '满一万转去存款'],
 ];
 export function wishMonth(data, p, now = ymd(new Date())) {
   const f = wishFunds(data, now);
@@ -119,7 +121,7 @@ export function wishMonth(data, p, now = ymd(new Date())) {
     for (const x of f.flow) if (x.date >= q.start && x.date <= q.end) by[x.k] = r2((by[x.k] || 0) + x.v);
     return WISH_FLOW.filter(([k]) => by[k]).map(([k, name]) => ({ k, name, v: by[k] }));
   };
-  const lbOf = (q) => livingBudget(data) * partial(data, q).factor;
+  const lbOf = (q) => livingBudget({...data,budget:budgetAt(data,q.start)}) * partial(data, q).factor;
   const rateOf = (q) => {
     const l = f.log.find((x) => x.p.start === q.start);
     const lb = lbOf(q);
@@ -185,6 +187,7 @@ export function advice(data, p, st, prevSt) {
 }
 
 export function monthSummary(data, day, rate, now = ymd(new Date())) {
+  data = {...data,budget:budgetAt(data,day)};
   const p = periodFor(data, day);
   const st = periodStats(data, p);
   const prevP = shiftPeriod(data, p, -1);

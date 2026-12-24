@@ -372,20 +372,87 @@ test('任何收入都先补医疗备用金；一次性的钱不算收入、不�
   assert.equal(s.free.have, 6000 - 400 + 300 + 5000 - 3000 - 1000);
 });
 
-test('对账和卡无关：一边多一边少只改余额；加起来少了记在 spend 上算漏记的花销；多了直接进存款', () => {
+const adj = (account, amount, extra = {}) => ({ id: `a${++id}`, type: 'adjust', date: T, account, amount, ...extra });
+
+test('同一次对账按人民币相抵，不占用生活费，旧 spend 也不再算作支出', () => {
   const d = book();
-  const adj = (idx, account, amount, extra = {}) => ({ id: `a${idx}`, type: 'adjust', date: '2026-10-05', account, amount, rec: 'r1', ...extra });
-  d.tx = [adj(1, 'a-wechat', -200), adj(2, 'a-live', 200)];
-  let st = m.periodStats(d, m.periodFor(d, T));
-  assert.equal(st.living, 0);
-  d.tx = [adj(1, 'a-save', -500, { spend: 300 }), adj(2, 'a-live', 200)]; // 加起来少 300
-  st = m.periodStats(d, m.periodFor(d, T));
-  assert.equal(st.spent.daily, 300);
-  d.tx = [adj(1, 'a-save', 800)];
-  st = m.periodStats(d, m.periodFor(d, T));
-  assert.equal(st.total, 0);
-  assert.equal(st.income, 0);
+  d.accounts.push({ id: 'usd', currency: 'USD', opening: 10 });
+  d.tx = [inc(T, 200), ex(T, 30)];
+  const before = m.savingsMap(d, T, 7);
+  d.tx.push(adj('a-save', -700, { rec: 'r1' }), adj('usd', 100, { rec: 'r1', cny: 700 }));
+  assert.equal(m.wishFunds(d, T).small, before.wish.small);
+  assert.equal(m.savingsMap(d, T, 7).free.have, before.free.have);
+  d.tx.push(adj('a-save', -500, { rec: 'r2', spend: 300 }), adj('a-live', 200, { rec: 'r2' }));
+  const after = m.savingsMap(d, T, 7);
+  assert.equal(after.wish.small, before.wish.small - 300);
+  assert.equal(after.free.have, before.free.have);
+  assert.equal(after.living, before.living);
+  assert.equal(after.wish.parts.reconcile, -300);
+  const st = m.periodStats(d, m.periodFor(d, T));
+  assert.equal(st.income, 200);
+  assert.equal(st.spent.daily, 0);
+  assert.equal(st.living, 30);
+  assert.equal(st.total, 30);
+  assert.equal(st.planSaved, 170);
+  assert.deepEqual(st.byCat, { 'c-lunch': 30 });
+  assert.equal(sm.rollingSavingRate(d, T).rate, 0.85);
+  assert.equal(sm.dailyLiving(d, T, 1)[0].v, 30);
+  assert.equal(fc.dailyLiving(d, T, T)[0].v, 30);
+  const mon = rp.monthReport(d, T, 7, T);
+  const year = rp.yearReport(d, 2026, 7, T);
+  for (const report of [mon, year]) {
+    assert.equal(report.key.adjustment, -300);
+    assert.equal(report.key.netChange, -130);
+    assert.equal(report.key.total, 30);
+    assert.equal(report.key.saved, 170);
+  }
+  assert.equal(mon.calendar.days.find((x) => x.day === T).all, 30);
+  assert.equal(mon.notes.wish.rows.find((x) => x.k === 'reconcile').v, -300);
+  assert.equal(d.tx.at(-2).spend, 300); // 不改旧流水
 });
+
+test('当场补差额，心愿可用 250 元只扣 150，保留 100 元和大额心愿，存款只补一次', () => {
+  const d = book();
+  d.openingDate = '2026-09-01';
+  d.tx = [ex('2026-09-15', 1950)];
+  d.wishes = [wish('画板', 900, { saveStart: '2026-10-02' })];
+  const before = m.savingsMap(d, T);
+  assert.equal(before.wish.small, 250);
+  d.tx.push(adj('a-live', -200, { rec: 'r1' }));
+  const after = m.savingsMap(d, T);
+  assert.equal(after.wish.small, 100);
+  assert.deepEqual(after.wish.env, before.wish.env);
+  assert.equal(after.wish.envTotal, 100);
+  assert.equal(after.wish.parts.reconcile, -150);
+  assert.equal(after.wish.spill, 50);
+  assert.equal(after.free.have, before.free.have - 50);
+  assert.equal(after.all, before.all - 200);
+  assert.equal(after.wish.flow.reduce((sum, x) => sum + x.v, 0), after.wish.small);
+  assert.equal(Object.values(after.wish.parts).reduce((sum, x) => sum + x, 0), after.wish.total);
+  // 同日另一笔多出来的钱直接回存款，不回填心愿基金
+  d.tx.push(adj('a-wechat', 300.01, { rec: 'r2' }));
+  const plus = m.savingsMap(d, T);
+  assert.equal(plus.wish.small, 100);
+  assert.equal(plus.free.have, before.free.have + 250.01);
+  assert.equal(m.periodStats(d, m.periodFor(d, T)).income, 0);
+  // 改了对账的一笔，按现有余额差重算。撤销以后也不用另记冲销。
+  d.tx.at(-2).amount = -20;
+  assert.equal(m.wishFunds(d, T).small, 230);
+  d.tx.splice(-2);
+  assert.deepEqual(m.savingsMap(d, T), before);
+});
+
+test('同日两次校准分别结清，基金不足 100 不扣，以后进账不追扣', () => {
+  const d = savingsBook();
+  d.settings.sideIncomeSave = 0.7;
+  d.tx = [inc(T, 200, 'i-job'), adj('a-save', -60), inc(T, 1000, 'i-job'), adj('a-live', -0.01)];
+  const f = m.wishFunds(d, T);
+  assert.equal(f.small, 359.99);
+  assert.equal(f.parts.reconcile, -0.01);
+  assert.equal(f.spill, 60);
+  assert.equal(m.adjustmentNet(d, d.tx), -60.01);
+});
+
 test('欠别人的钱先从存款里扣掉；封存家庭存款不算别人还欠我的', () => {
   const d = savingsBook();
   d.accounts.find((a) => a.id === 'a-save').opening = 17000;
@@ -427,15 +494,19 @@ test('用以前留好的钱花的（专项、心愿）不打断存钱达标；�
   assert.equal(saving.level, 'good');
 });
 
-test('对账：生活费卡这边少了的算漏记的日常花销（先扣心愿基金）；存钱卡的差额只改余额', () => {
+test('旧版单账户校准也不算花销，缺少折算金额的美元按账本汇率处理', () => {
   const d = book();
-  d.tx = [ex('2026-08-05', 2000), { id: 'adj', type: 'adjust', date: '2026-08-31', account: 'a-wechat', amount: -200 },
-    { id: 'adj2', type: 'adjust', date: '2026-08-31', account: 'a-save', amount: -500 }];
-  const st = m.periodStats(d, m.periodFor(d, '2026-08-10'));
-  assert.equal(st.living, 2200);
-  assert.equal(st.spent.daily, 200);
-  assert.equal(st.byCat[m.ADJUST_CAT], 200);
-  assert.equal(m.wishFunds(d, T).parts.saved, 100 + 2300); // 8 月只省 100，9 月一分没花
+  d.settings.usdRate = 7;
+  d.accounts.push({ id: 'usd', currency: 'USD', opening: 100 });
+  d.tx = [ex('2026-08-05', 2000), adj('a-wechat', -200), adj('a-save', -500), adj('usd', -10)];
+  const st = m.periodStats(d, m.periodFor(d, T));
+  assert.equal(st.living, 0);
+  assert.equal(st.total, 0);
+  assert.deepEqual(st.byCat, {});
+  const f = m.wishFunds(d, T);
+  assert.equal(f.parts.saved, 300 + 2300);
+  assert.equal(f.parts.reconcile, -770);
+  assert.equal(f.small, 1830);
 });
 
 test('记账时勾了「用心愿基金的钱」：类别照常，不占生活预算，从能随便用里扣；大额心愿攒着的不动', () => {

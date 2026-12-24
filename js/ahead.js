@@ -10,7 +10,7 @@
 // - 底线 = 家庭存款（封存的）+ 应急底线 + 医疗备用金。存款低于底线 = 要用到应急钱了。
 
 import {
-  periodFor, shiftPeriod, partial, periodStats, budgetTotal, savingsMap, specialList, summerGoal,
+  isLump, periodFor, shiftPeriod, partial, periodStats, budgetTotal, savingsMap, specialList, summerGoal,
   yearlySubs, prepaidYears, planCategory, medTarget, FREE_KEEP, FAMILY_STEP, addDays, compareSpecialOrder,
 } from './money.js';
 import { nextLunar } from './cal.js';
@@ -77,7 +77,7 @@ export function aheadPlan(data, today, { months = AHEAD_MONTHS, rate = data.sett
     if (plans.length) {
       for (const plan of plans) {
         const cat = planCategory(data, plan);
-        if (!st0.tx.some((t) => t.type === 'income' && (cat ? t.category === cat : false))) waiting += Number(plan.amount) || 0;
+        if (!st0.tx.some((t) => t.type === 'income' && !isLump(data,t) && (cat ? t.category === cat : false))) waiting += Number(plan.amount) || 0;
       }
     } else waiting = Math.max(0, income - st0.income);
   }

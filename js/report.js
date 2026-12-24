@@ -3,14 +3,14 @@
 // 这个月还没过完时，数字算到今天（asOf）。
 
 import {
-  GROUPS, periodFor, shiftPeriod, periodStats, partial, livingBudget, totalAssets, receivables, savingsMap,
-  balance, cny, category, addDays, spendOf, txGroup, isLump, noneParts, ymd, ADJUST_CAT, daysBetween,
+  GROUPS, budgetAt, periodFor, shiftPeriod, periodStats, partial, livingBudget, totalAssets, receivables, savingsMap,
+  balance, cny, category, addDays, spendOf, txGroup, isLump, noneParts, ymd, adjustmentNet, daysBetween,
 } from './money.js';
 import { rangeStats, dailyLiving, topSpends, cumulative, wishMonth, advice } from './summary.js';
 
 const r2 = (n) => Math.round(n * 100) / 100;
 const rateOf = (s) => s.income > 0 ? s.planSaved / s.income : null;
-const catName = (data, id) => (id === ADJUST_CAT ? '对账差额' : category(data, id)?.name || '其他');
+const catName = (data, id) => category(data, id)?.name || '其他';
 
 // 只看到某一天为止的账（算月初、月底的家底用）
 const upTo = (data, day) => ({ ...data, tx: data.tx.filter((t) => t.date <= day) });
@@ -34,6 +34,7 @@ export function purposesAt(data, day, rate) {
     ['心愿基金', Math.max(0, m.wish.total)],
     ['生活费还剩', m.living],
     ['预付余额', m.restricted],
+    ['未收回款项', data.walletFrom && day >= data.walletFrom ? m.toMe : 0],
   ].map(([name, v]) => ({ name, v: r2(v) }));
 }
 
@@ -45,6 +46,7 @@ const incomeByCat = (data, txs) => {
 
 export function monthReport(data, day, rate, now = ymd(new Date())) {
   const p = periodFor(data, day);
+  data = {...data,budget:budgetAt(data,p.start)};
   const ongoing = p.start <= now && now < p.end;
   const asOf = ongoing ? now : p.end;
   const part = partial(data, p);
@@ -60,8 +62,8 @@ export function monthReport(data, day, rate, now = ymd(new Date())) {
   const prevStartNW = hasPrev ? netWorthAt(data, addDays(prevP.start, -1), rate) : null;
   const key = {
     income: r2(st.income), total: r2(st.total), saved: st.planSaved, savingRate: rateOf(st),
-    net: endNW.net, netChange: r2(endNW.net - startNW.net),
-    prev: prev ? { income: r2(prev.income), total: r2(prev.total), saved: prev.planSaved, savingRate: rateOf(prev), netChange: r2(startNW.net - prevStartNW.net) } : null,
+    net: endNW.net, netChange: r2(endNW.net - startNW.net), adjustment: adjustmentNet(data, st.tx),
+    prev: prev ? { income: r2(prev.income), total: r2(prev.total), saved: prev.planSaved, savingRate: rateOf(prev), netChange: r2(startNW.net - prevStartNW.net), adjustment: adjustmentNet(data, prev.tx) } : null,
   };
 
   // 二、收支表：收入按类别、支出按组；瀑布图从收入一块块扣到存下
@@ -143,9 +145,22 @@ export function monthReport(data, day, rate, now = ymd(new Date())) {
 // ---------- 年度报表（2026-10-25，按自然年：1 月 1 日到 12 月 31 日，开始记账那年从开始记账那天算） ----------
 
 // 一段日子里计划存多少：每个有收入的月「预计收入 − 预算」，暑假的月「− 预算」，不满一个月按天数折算
+function calendarBudget(data,from,to) {
+  if(!data.budgetVersions)return data.budget;
+  const totals={};
+  for(let a=from;a<=to;) {
+    const p=periodFor(data,a);
+    const end=p.end<to?p.end:to;
+    const fraction=(daysBetween(a,end)+1)/(daysBetween(from,to)+1);
+    for(const [key,v] of Object.entries(budgetAt(data,a))) totals[key]=(totals[key]||0)+fraction*Number(v);
+    a=addDays(end,1);
+  }
+  return totals;
+}
+
 export function planBetween(data, from, to) {
   const inc = Number(data.settings.expectedIncome) || 0;
-  const out = GROUPS.reduce((s, g) => s + (Number(data.budget?.[g.id]) || 0), 0);
+
   const summer = data.settings.summerMonths || [];
   let plan = 0;
   for (let y = Number(from.slice(0, 4)); y <= Number(to.slice(0, 4)); y++) {
@@ -156,6 +171,8 @@ export function planBetween(data, from, to) {
       const a = ms > from ? ms : from;
       const b = me < to ? me : to;
       if (a > b) continue;
+      const amounts=calendarBudget(data,a,b);
+      const out=GROUPS.reduce((s,g)=>s+Number(amounts?.[g.id]||0),0);
       plan += ((daysBetween(a, b) + 1) / days) * ((summer.includes(m) ? 0 : inc) - out);
     }
   }
@@ -173,7 +190,7 @@ export function yearReport(data, year, rate, now = ymd(new Date())) {
   const before = addDays(from, -1);
   const startNW = netWorthAt(data, before, rate);
   const endNW = netWorthAt(data, asOf, rate);
-  const key = { income: r2(st.income), total: r2(st.total), saved: st.planSaved, savingRate: rateOf(st), net: endNW.net, netChange: r2(endNW.net - startNW.net) };
+  const key = { income: r2(st.income), total: r2(st.total), saved: st.planSaved, savingRate: rateOf(st), net: endNW.net, netChange: r2(endNW.net - startNW.net), adjustment: adjustmentNet(data, st.tx) };
 
   // 每个自然月：收支、各块花销、各块用了预算的几成（预算按这个月记账的天数折算）、月底净资产、累计存下和计划
   let cum = 0;
@@ -188,8 +205,9 @@ export function yearReport(data, year, rate, now = ymd(new Date())) {
     if (a > b) return { m, active: false };
     const s = rangeStats(data, a, b);
     const share = (daysBetween(a, b) + 1) / days;
-    const used = Object.fromEntries(GROUPS.filter((g) => Number(data.budget?.[g.id]) > 0)
-      .map((g) => [g.id, s.byGroup[g.id] / (data.budget[g.id] * share)]));
+    const amounts=calendarBudget(data,a,b);
+    const used = Object.fromEntries(GROUPS.filter((g) => Number(amounts?.[g.id]) > 0)
+      .map((g) => [g.id, s.byGroup[g.id] / (amounts[g.id] * share)]));
     cum += s.planSaved; // 用以前留好的钱花的不算没存够（和首页、月度一样）
     cumPlan += planBetween(data, a, b);
     return {

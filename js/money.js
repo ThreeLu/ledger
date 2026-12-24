@@ -239,7 +239,7 @@ export function totalAssets(data, rate = data.settings.usdRate, upTo = null) {
 export const cny = (t) => t.cny ?? t.amount;
 // 一次性的钱（收入类别带 lump，比如一年发一次、不一定发的补助，2026-10-14 用户定的）：就当没有——
 // 不算每个月的收入和存钱，不分给心愿基金，直接进存款（按顺序补到最需要的地方）
-export const isLump = (data, t) => t.type === 'income' && Boolean(data.categories?.find((c) => c.id === t.category)?.lump);
+export const isLump = (data, t) => t.type === 'income' && (t.oneOff === true || Boolean(data.categories?.find((c) => c.id === t.category)?.lump));
 
 // ---------- 预算月统计 ----------
 
@@ -249,25 +249,14 @@ export const bigFavorOf = (data, t) => {
   return f && f.dir === 'owe' && Number(f.estimate) >= FAVOR_BIG ? f : null;
 };
 export function txGroup(data, t) {
-  if (t.type === 'adjust') return 'daily';
+  if (t.type === 'adjust') return 'none';
   if (t.type === 'expense' && (t.special || t.wishFund || bigFavorOf(data, t))) return 'none';
   return category(data, t.category)?.group || 'daily';
 }
-// 生活费卡这边（存钱卡、美元账户以外的人民币账户）
-export const isLivingAccount = (data, id) => { const a = account(data, id); return Boolean(a) && !a.restricted && a.id !== data.settings.floorAccount && a.currency !== 'USD'; };
-// 算不算一笔花销、算多少（人民币）：支出、报不回的垫付；对账时生活费卡这边少了的差额（漏记的，2026-10-08 用户选的）也算成日常花销
-// 对账（2026-10-14 起和卡无关）：一次对账的几笔差额带同一个 rec，加起来少了的记在其中一笔的 spend 上，算漏记的日常花销；
-// 多了的不算收入，直接进存款。以前按卡算的老差额（没有 rec）还按老规矩：生活费卡这边少了的算花销
+// 对账只校准余额。历史差额即使带有 spend，也不当作消费。
 export function spendOf(data, t) {
-  if (t.type === 'expense' || t.type === 'writeoff') return cny(t);
-  if (t.type === 'adjust') {
-    if (t.spend != null) return t.spend;
-    if (t.rec) return 0;
-    if (t.amount < 0 && isLivingAccount(data, t.account)) return -t.amount;
-  }
-  return 0;
+  return t.type === 'expense' || t.type === 'writeoff' ? cny(t) : 0;
 }
-export const ADJUST_CAT = 'c-adjust'; // 对账差额在「花在哪了」里的名字
 // 用以前留好的钱花的（专项、大额人情、心愿）：判断「这个月存钱达标没有」时不算（2026-10-08 用户选的）
 // wishFund：记账时勾了「用心愿基金的钱」的（2026-10-14 用户要的，小东西不用先放进心愿单），类别照常，从心愿基金能随便用的出
 export const isFromSaved = (data, t) => t.type === 'expense' && (Boolean(t.special) || Boolean(t.wishFund) || Boolean(bigFavorOf(data, t)) || t.category === 'c-wish');
@@ -284,7 +273,7 @@ export function periodStats(data, p) {
     const v = spendOf(data, t);
     if (v) {
       spent[txGroup(data, t)] += v;
-      const c = t.type === 'adjust' ? ADJUST_CAT : t.category;
+      const c = t.category;
       byCat[c] = (byCat[c] || 0) + v;
       if (isFromSaved(data, t)) fromSaved += v;
     } else if (t.type === 'income' && !isLump(data, t)) income += cny(t);
@@ -488,11 +477,17 @@ export function needsReconcile(data, today) {
 // 大额心愿：点「开始攒」从能随便用里拿 100 放进去；一次只攒一个，其他排队；攒够了才能买；不买了，攒的退回能随便用。
 
 const r2 = (n) => Math.round(n * 100) / 100;
-export const isBigWish = (data, w) => Number(w.price) > (data.settings.wishBigFrom ?? 300);
+export const isBigWish = (data, w) => !data.walletFrom && Number(w.price) > (data.settings.wishBigFrom ?? 300);
 export const WISH_KEEP = 100; // 心愿基金被扣时至少留这么多
 export const WISH_SEED = 100; // 大额心愿「开始攒」先放进去的
 export const WISH_SHARE = 1 / 3; // 每次进账分给正在攒的大额心愿的比例
 export const WISH_CAP = 10000; // 能随便用的最多攒到这么多，满了再进来的算存款（进自由存款，2026-10-14 用户定的）
+
+export const RECONCILE_ALERT = 300; // 当次所有账户折成人民币相抵后，超过此数才提醒
+// 旧版单账户美元校准没有保存折算金额，使用账本设置里的汇率。
+export const adjustmentCny = (data, t) => t.cny ?? (isUsd(data, t.account) ? r2(t.amount * data.settings.usdRate) : t.amount);
+export const adjustmentNet = (data, tx) => r2(tx.reduce((sum, t) => t.type === 'adjust' ? sum + adjustmentCny(data, t) : sum, 0));
+export const wishCover = (small, amount) => r2(Math.min(amount, Math.max(0, small - WISH_KEEP)));
 
 // 已经结束的预算月：从开始记账那个月，到上个预算月
 export function closedPeriods(data, today) {
@@ -505,15 +500,51 @@ export function closedPeriods(data, today) {
 
 // 心愿基金和医疗备用金都按时间顺序一件件算出来（都是现算的，不存）
 // 返回 small = 能随便用；env = 每个大额心愿攒着的；total = 两者合计；med = 医疗备用金现在的水位；parts = total 的来源（加起来等于 total）
+export function budgetAt(data, day) {
+  const key = Object.keys(data.budgetVersions || {}).filter(k => k <= day).sort().at(-1);
+  return data.budgetVersions?.[key] || data.budget;
+}
+
+export function reviseBudget(data, day, values) {
+  data.budgetVersions ||= { '0000-01-01': { ...data.budget } };
+  Object.assign(data.budget, values);
+  data.budgetVersions[periodFor(data, day).start] = { ...data.budget };
+}
+
+// 月末按已持有现金计算。应收款、预付余额不能用来保障近期生活。
+export const walletShare = (margin,budget) => margin < 0 ? 0 : margin < budget * 2 ? 0.1 : 0.2;
+export function rewardRate(data, day, reserved = 0) {
+  const d = { ...data, budget: budgetAt(data, day), tx: data.tx.filter(t => t.date <= day) };
+  const cash = d.accounts.reduce((sum, a) => sum + (a.restricted || d.cashExcluded?.includes(a.id) || d.goals.some(g => g.earmarked && g.topUpAccount===a.id) || a.currency !== 'CNY' ? 0 : balance(d, a.id, day)), 0);
+  const upcoming = specialList(d, day).filter(x => (!x.createdAt || x.createdAt <= day) &&
+    (x.earmarked || (x.by && x.by <= addDays(day, 90))));
+  const horizon = upcoming.reduce((s, x) => s + x.target, 0);
+  const margin = cash - receivables(d).iOwe - reserved - (d.family?.sealed || 0)
+    - (d.settings.emergencyFloor || 0) - medTarget(d) - horizon;
+  return walletShare(margin,budgetTotal(d));
+}
+
 export function wishFunds(data, today) {
   const ev = [];
   const push = (date, k, v, extra = {}) => ev.push({ date, k, v: r2(v), ...extra });
-  for (const p of closedPeriods(data, today)) push(p.end, 'close', livingBudget(data) * partial(data, p).factor - periodStats(data, p).living, { p });
+  for (const p of closedPeriods(data, today)) push(p.end, 'close', livingBudget({ ...data, budget: budgetAt(data, p.start) }) * partial(data, p).factor - periodStats(data, p).living, { p });
   const jobSave = data.settings.sideIncomeSave;
+  const adjustments = new Map();
   for (const t of data.tx) {
     if (t.date > today) continue;
-    if (t.type === 'income') {
-      if (t.category === 'i-job' && jobSave != null) push(t.date, 'job', cny(t) * (1 - jobSave));
+    if (t.type === 'adjust') {
+      // 同一次对账先抵消账户之间的差额。老校准没有 rec，各算一次。
+      // 把事件放在首次遇到的位置，保留同一天多次对账和收支的先后顺序。
+      const key = t.rec || t;
+      if (!adjustments.has(key)) {
+        const event = { date: t.date, k: 'reconcile', v: 0 };
+        adjustments.set(key, event);
+        ev.push(event);
+      }
+      const event = adjustments.get(key);
+      event.v = r2(event.v - adjustmentCny(data, t));
+    } else if (t.type === 'income') {
+      if (t.category === 'i-job' && !isLump(data,t) && jobSave != null) push(t.date, 'job', cny(t) * (1 - jobSave));
       if (t.category === 'i-med') push(t.date, 'medBack', cny(t));
       else push(t.date, 'refill', cny(t)); // 任何收入进来都先补医疗备用金（2026-10-14 起和卡无关）
     } else if (t.type === 'expense') {
@@ -525,14 +556,21 @@ export function wishFunds(data, today) {
   }
   const trail = (data.wishTrail || []).map((x) => ({ ...x, status: 'dropped' }));
   const all = [...data.wishes, ...trail];
-  const bigs = all.filter((w) => isBigWish(data, w) && w.saveStart);
+  const merged = data.walletFrom && today >= data.walletFrom;
+  if (merged) push(data.walletFrom, 'merge', 0);
+  const bigs = all.filter(w => w.saveStart && Number(w.price) > (data.settings.wishBigFrom ?? 300)
+    && (!merged || w.saveStart <= data.walletFrom));
   for (const w of bigs) {
     push(w.saveStart, 'queue', 0, { w });
+    if (merged && (w.boughtAt > data.walletFrom || w.droppedAt > data.walletFrom)) continue;
     if (w.status === 'bought' && w.boughtAt) push(w.boughtAt, 'buyBig', Number(w.boughtPrice) || 0, { w });
     if (w.status === 'dropped') push(w.droppedAt || today, 'dropBig', 0, { w });
   }
-  const rank = { queue: 0, close: 2 };
-  ev.sort((a, b) => a.date.localeCompare(b.date) || (rank[a.k] ?? 1) - (rank[b.k] ?? 1));
+  // 合并当天先结算已购的旧大额心愿，再把剩余封套并入统一钱包。
+  const rank = merged ? { queue: -3, buyBig: -2, merge: -1, close: 2 } : { queue: 0, close: 2 };
+  const order = e => merged && e.date === data.walletFrom ? rank[e.k] ?? 1
+    : e.k === 'queue' ? 0 : e.k === 'close' ? 2 : 1;
+  ev.sort((a, b) => a.date.localeCompare(b.date) || order(a) - order(b));
 
   const medT = medTarget(data);
   let small = 0;
@@ -542,7 +580,7 @@ export function wishFunds(data, today) {
   const started = {};
   const queue = [];
   const spentOn = {};
-  const parts = { saved: 0, over: 0, jobs: 0, spent: 0, cover: 0, toFree: 0 };
+  const parts = { saved: 0, over: 0, jobs: 0, spent: 0, cover: 0, reconcile: 0, toFree: 0 };
   // 往能随便用里加钱：满 WISH_CAP 的部分不进心愿基金，算成存款（钱要从生活费卡转回存钱卡，对账页的数额计算会算出来）
   // flow：能随便用的每一次变化 { date, k, v }，按月总结心愿基金用（加起来就是 small）
   const flow = [];
@@ -579,7 +617,7 @@ export function wishFunds(data, today) {
     tryStart(date);
   };
   const deduct = (x, kind) => {
-    const take = r2(Math.min(x, Math.max(0, small - WISH_KEEP)));
+    const take = wishCover(small, x);
     small = r2(small - take);
     parts[kind] = r2(parts[kind] - take);
     mark(kind, -take);
@@ -589,10 +627,25 @@ export function wishFunds(data, today) {
   const leave = (id) => { const i = queue.indexOf(id); if (i >= 0) queue.splice(i, 1); };
   for (const e of ev) {
     at = e.date;
-    if (e.k === 'close') {
+    if (e.k === 'merge') {
+      const released = r2(Object.values(env).reduce((a, b) => a + b, 0));
+      mark('back', released);
+      small = r2(small + released);
+      queue.length = 0;
+      for (const key of Object.keys(env)) delete env[key];
+    } else if (e.k === 'close') {
       const before = small;
-      if (e.v >= 0) inflow(e.v, 'saved', e.date); else deduct(-e.v, 'over');
-      log.push({ p: e.p, leftover: e.v, change: r2(small - before) });
+      const modern = merged && e.date >= data.walletFrom;
+      const share = modern ? (data.rewardRates?.[e.p.start] ?? rewardRate(data, e.date, small)) : 1;
+      if (e.v >= 0) inflow(r2(e.v * share), 'saved', e.date);
+      else if (modern) {
+        const used = Math.min(small, -e.v);
+        small = r2(small - used);
+        parts.over = r2(parts.over - used);
+        spill = r2(spill - e.v - used);
+        mark('over', -used);
+      } else deduct(-e.v, 'over');
+      log.push({ p: e.p, leftover: e.v, share, change: r2(small - before) });
     } else if (e.k === 'job') inflow(e.v, 'jobs', e.date);
     else if (e.k === 'smallWish') { const v = Math.min(e.v, small); small = r2(small - v); parts.spent = r2(parts.spent - v); mark('wish', -v); }
     else if (e.k === 'med') { med = r2(med - e.v); if (med < 0) { deduct(-med, 'cover'); med = 0; } }
@@ -602,6 +655,9 @@ export function wishFunds(data, today) {
       spentOn[e.id] = r2((spentOn[e.id] || 0) + e.v);
       const over = r2(Math.max(0, spentOn[e.id] - e.budget) - before);
       if (over > 0) deduct(over, 'cover');
+    } else if (e.k === 'reconcile') {
+      // 余额已由 delta 调整，savingsMap 减掉新的基金余额后，存款自动承担剩余差额。
+      if (e.v > 0) deduct(e.v, 'reconcile');
     } else if (e.k === 'cover') deduct(e.v, 'cover');
     else if (e.k === 'queue') { queue.push(e.w.id); env[e.w.id] = 0; tryStart(e.date); }
     else if (e.k === 'buyBig' || e.k === 'dropBig') {
@@ -766,7 +822,8 @@ export function specialList(data, today) {
     if (g.status === 'done' || g.status === 'cancelled') continue;
     if (g.annualTopUp && data.prepaidPlans?.some((p) => p.id === g.yearly && p.until < today)) continue;
     const spent = specialSpent(data, g.id, today);
-    out.push({ ...g, kind: 'goal', budget: Number(g.target) || 0, spent, target: r2(Math.max(0, (Number(g.target) || 0) - spent)) });
+    const target = Number(g.batches?.find(b=>b.date>today)?.previous ?? g.target) || 0;
+    out.push({ ...g, kind: 'goal', budget: target, spent, target: r2(Math.max(0, target - spent)) });
   }
   return out.sort(compareSpecialOrder);
 }
@@ -858,23 +915,28 @@ function incomeMonths(data, today, day) {
 // 这个月生活费还剩多少（超了是负的）
 export function livingLeft(data, today) {
   const p = periodFor(data, today);
-  return r2(livingBudget(data) * partial(data, p).factor - periodStats(data, p).living);
+  return r2(livingBudget({...data,budget:budgetAt(data,p.start)}) * partial(data, p).factor - periodStats(data, p).living);
 }
 
 // 钱都在哪（2026-10-14 起和卡无关，用户定的）：所有账户加起来（美元按汇率）+ 别人欠我的 − 我欠别人的，
 // 先留出心愿基金和这个月生活费还剩的，剩下的按 家庭 → 应急 → 医疗 → 专项 → 自由 分。所以「一共」= 总资产 + 别人欠我 − 我欠别人
 export function savingsMap(data, today, rate = data.settings.usdRate) {
   const wish = wishFunds(data, today);
+  if (data.walletFrom && today < data.walletFrom) data = {...data, walletFrom:null};
   const rc = receivables(data);
-  const all = r2(totalAssets(data, rate));
+  const all = r2(totalAssets(data, rate, today));
   const living = Math.max(0, livingLeft(data, today));
-  const restricted = r2(data.accounts.filter((a) => a.restricted).reduce((v, a) =>
+  const restricted = r2(data.accounts.filter((a) => a.restricted || data.cashExcluded?.includes(a.id) || (data.walletFrom && data.goals.some(g => g.topUpAccount === a.id && g.earmarked))).reduce((v, a) =>
     v + Math.max(0, balance(data, a.id, today)) * (a.currency === 'USD' ? rate : 1), 0));
   const bal = r2(all - restricted - Math.max(0, wish.total) - living); // 存款这边有多少
-  let pool = r2(bal + rc.toMe - rc.iOwe); // 别人欠我的先当作还在，我欠别人的先扣掉
+  let pool = r2(bal + (data.walletFrom ? 0 : rc.toMe) - rc.iOwe); // 别人欠我的先当作还在，我欠别人的先扣掉
   const total = pool;
   const take = (want) => { const have = r2(Math.max(0, Math.min(pool, want))); pool = r2(pool - have); return have; };
   const sealed = Number(data.family?.sealed) || 0;
+  const ordered = specialList(data, today);
+  // 专款先隔离，不能拿它填个人应急底线。
+  const dedicated = new Map();
+  if (data.walletFrom) for(const x of ordered) if(x.earmarked) dedicated.set(x.id,take(x.target));
   const family = { target: sealed, have: take(sealed), count: Math.round(sealed / FAMILY_STEP) };
   const ef = Number(data.settings.emergencyFloor) || 0;
   const emergency = { target: ef, have: take(ef) };
@@ -883,17 +945,21 @@ export function savingsMap(data, today, rate = data.settings.usdRate) {
   // 来不及的提醒：按预计每月能存的（预计收入 − 预算）算，到每个专项的日子前一共能存多少
   const capacity = Math.max(0, (Number(data.settings.expectedIncome) || 0) - budgetTotal(data));
   let cum = 0;
-  const specials = specialList(data, today).map((x) => {
-    const have = take(x.target);
+  const specials = ordered.map((x) => {
+    const schedule = data.gradual?.[x.id]?.from <= today ? data.gradual[x.id] : null;
+    const fraction = schedule && x.by > schedule.from
+      ? Math.min(1, Math.max(0, daysBetween(schedule.from, today) / daysBetween(schedule.from, x.by))) : 1;
+    const planned = schedule ? Math.min(x.target, Math.max(0, r2(schedule.base + (x.budget - schedule.base) * fraction - x.spent))) : x.target;
+    const have = dedicated.get(x.id) ?? take(planned);
     const need = r2(x.target - have);
     const months = x.by ? incomeMonths(data, today, x.by) : null;
     cum += need;
     const short = x.by && need > 0 ? r2(Math.max(0, cum - capacity * months)) : 0;
-    return { ...x, have, need, months, perMonth: months ? Math.ceil(need / months) : null, short, sealed: x.target > 0 && need <= 0 };
+    return { ...x, planned, have, need, months, perMonth: months ? Math.ceil(need / months) : null, short, sealed: x.target > 0 && need <= 0 };
   });
   const free = { have: pool, keep: FREE_KEEP };
   // 封存只封真在卡里的：别人还欠我的不算
-  const cash = r2(pool - rc.toMe);
+  const cash = r2(pool - (data.walletFrom ? 0 : rc.toMe));
   const sealable = cash >= FREE_KEEP + FAMILY_STEP ? Math.floor((cash - FREE_KEEP) / FAMILY_STEP) * FAMILY_STEP : 0;
   return { all, restricted, living, bal, toMe: r2(rc.toMe), iOwe: r2(rc.iOwe), total, family, emergency, medical, specials, free, sealable, wish };
 }
@@ -967,7 +1033,7 @@ export function incomeUsual(data, plan, p) {
   if (!cat) return null;
   const offs = [];
   for (const q of closedPeriods(data, p.start).filter((x) => !x.summer && !partial(data, x).isPartial).slice(-6)) {
-    const t = data.tx.filter((x) => x.type === 'income' && x.category === cat && x.date >= q.start && x.date <= q.end).sort((a, b) => a.date.localeCompare(b.date))[0];
+    const t = data.tx.filter((x) => x.type === 'income' && !isLump(data,x) && x.category === cat && x.date >= q.start && x.date <= q.end).sort((a, b) => a.date.localeCompare(b.date))[0];
     if (t) offs.push(daysBetween(q.start, t.date));
   }
   offs.sort((a, b) => a - b);
@@ -995,11 +1061,11 @@ export function payday(data, today) {
   // 有准日子的：前一天才开始问；过了 INCOME_LATE 天还没到，late = 晚了几天
   const waiting = p.summer ? [] : data.incomePlan
     .map((plan, i) => ({ plan, i, category: planCategory(data, plan), usual: incomeUsual(data, plan, p) }))
-    .filter((x) => x.category && !inP.some((t) => t.type === 'income' && t.category === x.category) && !(snooze.later?.[x.i] >= today))
+    .filter((x) => x.category && !inP.some((t) => t.type === 'income' && !isLump(data,t) && t.category === x.category) && !(snooze.later?.[x.i] >= today))
     .filter((x) => !x.usual || today >= addDays(x.usual.date, -1))
     .map((x) => { const late = x.usual ? daysBetween(x.usual.date, today) : 0; return late >= INCOME_LATE ? { ...x, late } : x; });
   const floor = data.settings.floorAccount;
-  const gotIncome = inP.some((t) => t.type === 'income' && data.incomePlan.some((plan) => planCategory(data, plan) === t.category));
+  const gotIncome = inP.some((t) => t.type === 'income' && !isLump(data,t) && data.incomePlan.some((plan) => planCategory(data, plan) === t.category));
   const moved = inP.some((t) => t.type === 'transfer' && t.account === floor && t.to !== floor);
   const transfer = (gotIncome || p.summer) && !moved && !snooze.noTransfer && floor
     ? { amount: livingBudget(data), from: floor, routes: data.presets.filter((x) => x.from === floor), summer: p.summer }
@@ -1076,7 +1142,10 @@ export function health(data, today, rate = data.settings.usdRate) {
   const out = [];
 
   // 1. 安全垫
-  const months = monthly ? assets / monthly : 0;
+  const funds = data.walletFrom ? savingsMap(data, today, rate) : null;
+  const liquid = funds ? Math.max(0, funds.all - funds.restricted - funds.iOwe -
+    funds.specials.filter(x => x.earmarked).reduce((s, x) => s + x.target, 0)) : assets;
+  const months = monthly ? liquid / monthly : 0;
   out.push({
     key: 'cushion', name: '安全垫', value: `${months.toFixed(1)} 个月`, gauge: Math.min(1, months / 3), short: months.toFixed(1), unit: '个月',
     level: months >= 2 ? 'good' : months >= 1 ? 'warn' : 'bad',
@@ -1087,7 +1156,7 @@ export function health(data, today, rate = data.settings.usdRate) {
   // 2. 应急钱底线
   if (data.settings.emergencyFloor > 0) {
     // 按「钱都在哪」的顺序：封存的家庭存款先保着，欠别人的先扣掉，剩下的才是应急底线
-    const sm = savingsMap(data, today, rate);
+    const sm = funds || savingsMap(data, today, rate);
     const b = sm.emergency.have;
     const ef = data.settings.emergencyFloor;
     const ok = b >= ef;

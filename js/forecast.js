@@ -17,7 +17,7 @@
 // 随机数按日子固定种子：同一天打开几次结果一样，记了新账才变。
 
 import {
-  periodFor, shiftPeriod, partial, periodStats, livingBudget, closedPeriods, savingsMap, wishFunds, spendOf, txGroup,
+  isLump, walletShare, periodFor, shiftPeriod, partial, periodStats, livingBudget, closedPeriods, savingsMap, wishFunds, spendOf, txGroup,
   addDays, daysBetween, planCategory, medTarget, budgetTotal, LIVING, GROUPS, FREE_KEEP, FAMILY_STEP, WISH_KEEP, WISH_CAP, money,
 } from './money.js';
 import { dueEvents, reservesAfter } from './ahead.js';
@@ -207,7 +207,7 @@ export function incomeModels(data, today) {
     const cat = planCategory(data, plan);
     const regular = /\d{1,2}\s*[号日]/.test(String(plan.when || ''));
     const [a0, b0] = regular ? PRIOR_REGULAR : PRIOR_IRREGULAR;
-    const got = (p) => data.tx.some((t) => t.type === 'income' && t.category === cat && t.date >= p.start && t.date <= p.end);
+    const got = (p) => data.tx.some((t) => t.type === 'income' && !isLump(data,t) && t.category === cat && t.date >= p.start && t.date <= p.end);
     const hits = full.filter(got).length;
     const a = a0 + hits; const b = b0 + full.length - hits;
     return { name: plan.name, amount: Number(plan.amount) || 0, regular, a, b, p: a / (a + b), hits, months: full.length,
@@ -262,6 +262,10 @@ export function simulateAhead(data, today, { fc = null, score = null, paths = PA
   const M = Math.min(months, periods.length);
   const totals = Array.from({ length: M }, () => new Float64Array(paths));
   const floors = Array.from({ length: M }, () => new Float64Array(paths));
+  const dueSoon = periods.map((p,i) => {
+    const horizon=addDays(p.end,90);
+    return resAt[i].filter(x=>x.earmarked || (x.date && x.date<=horizon)).reduce((a,x)=>a+x.amount,0);
+  });
   const belowMonth = new Array(M).fill(0);
   let belowAny = 0;
   const atK = goals.map(() => new Int16Array(paths).fill(-1));
@@ -286,8 +290,12 @@ export function simulateAhead(data, today, { fc = null, score = null, paths = PA
         const overNow = Math.max(0, curSpent - budget0); // 已经超了的，存款里已经少了
         const d = L - B;
         total += inc - subLeft - evAt[i];
-        if (d < 0) wish -= d; else {
-          const cover = Math.min(d, Math.max(0, wish - WISH_KEEP));
+        if (d < 0) {
+          const share = data.walletFrom ? walletShare(total - d - family - base - dueSoon[i], P0.budgetAll) : 1;
+          wish -= d * share;
+          total -= d * (1-share);
+        } else {
+          const cover = Math.min(d, Math.max(0, wish - (data.walletFrom ? 0 : WISH_KEEP)));
           wish -= cover; total -= d - overNow - cover;
         }
       } else {
@@ -297,12 +305,17 @@ export function simulateAhead(data, today, { fc = null, score = null, paths = PA
         if (spendCut) L = Math.max(0, L - cut);
         const d = L - B;
         total += inc - subB - B - evAt[i];
-        if (d < 0) wish -= d; else {
-          const cover = Math.min(d, Math.max(0, wish - WISH_KEEP));
+        if (d < 0) {
+          const share = data.walletFrom ? walletShare(total - d - family - base - dueSoon[i], P0.budgetAll) : 1;
+          wish -= d * share;
+          total -= d * (1-share);
+        } else {
+          const cover = Math.min(d, Math.max(0, wish - (data.walletFrom ? 0 : WISH_KEEP)));
           wish -= cover; total -= d - cover;
         }
       }
-      if (wish > WISH_CAP) { total += wish - WISH_CAP; wish = WISH_CAP; }
+      const cap = data.walletFrom ? Math.max(wish0,WISH_CAP) : WISH_CAP;
+      if (wish > cap) { total += wish - cap; wish = cap; }
       // 月底分一次
       let pool = total - family - base;
       for (const x of resAt[i]) {
