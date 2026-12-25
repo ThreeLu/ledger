@@ -971,6 +971,8 @@ def _(c):
         c.repo.external_write("finance.json", json.dumps(d0, ensure_ascii=False).encode())
         c.go("#/summary")
         p.reload()
+    # 先等设备缓存追上刚恢复的远程版本，避免图表刷新时读到压力测试的金额。
+    p.wait_for_function("head => JSON.parse(localStorage.getItem('ledger-cache'))?.head === head", arg=c.repo.head)
     assert not any(t["id"].startswith("wk") for t in c.tx())
     if c.tx():
         expect(p.get_by_role("img", name="花在哪了")).to_be_visible()
