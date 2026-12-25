@@ -1,3 +1,4 @@
+import { enabled, storage as localStorage } from './vault.js';
 // 「我的故事」（threelu.github.io/story）整理的「给 AI 的简介」：每次问 DeepSeek 都带上，让 AI 更懂他。
 // 读私有仓库 story-data 的 profile.json（和这里同一个令牌，要授权 story-data），一天读一次存在这台设备上；读不到就不带。
 // 物品档案、账本、生活三个网站同一份，改了三边一起改。
@@ -15,19 +16,20 @@ function account() {
 }
 
 export async function profileText() {
+  if (!enabled('bridge') || !enabled('profile')) return '';
   let cached = null;
   try { cached = JSON.parse(localStorage.getItem(KEY)); } catch { /* 没有缓存 */ }
   if (cached && Date.now() - cached.fetched < DAY) return cached.text || '';
   const acc = account();
   if (!acc) return '';
-  const base = ['inventory', 'ledger', 'life', 'story'].map((k) => localStorage.getItem(`${k}-api-base`)).find(Boolean) || 'https://api.github.com';
+  const base = 'https://api.github.com';
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 6000);
   let text = '';
   try {
     const res = await fetch(`${base}/repos/${acc.owner}/story-data/contents/profile.json?ref=main`, {
       headers: { Authorization: `Bearer ${acc.token}`, Accept: 'application/vnd.github.raw', 'X-GitHub-Api-Version': '2022-11-28' },
-      cache: 'no-store', signal: ctrl.signal,
+      cache: 'no-store', redirect: 'error', signal: ctrl.signal,
     });
     if (res.ok) text = (await res.json()).text || '';
     else if (res.status !== 404) return cached?.text || ''; // 暂时读不到：先用旧的，下次再读

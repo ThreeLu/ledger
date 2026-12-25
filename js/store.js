@@ -1,3 +1,4 @@
+import { flush, storage as localStorage } from './vault.js';
 // 账本数据读写：私有仓库里的 finance.json。
 //
 // 先存手机、后台上传：save() 在本地数据上执行修改，算出「改了什么」（patch），放进待上传队列（localStorage），
@@ -214,6 +215,7 @@ export class Store {
     this.writeQueue();
     this.data = next;
     this.setStatus('pending');
+    await flush();
     this.sync();
     return result;
   }

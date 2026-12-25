@@ -1,3 +1,4 @@
+import { enabled } from './vault.js';
 // 调用 DeepSeek（和物品档案同一套写法）。密钥由调用方传进来：先找账本仓库的 config/ai.json，没有就用物品档案仓库里的。
 
 import { profileText, withProfile } from './profile.js';
@@ -6,6 +7,7 @@ export class AiError extends Error {}
 
 // 返回解析好的 JSON 对象。system / user 是提示词；会先思考再回答的模型（如 deepseek-flash）思考也占 max_tokens
 export async function askJson({ key, model }, system, user, { maxTokens = 8000, timeout = 150000, history = [] } = {}) {
+  if (!enabled('ai')) throw new AiError('请先在设置 → 隐私与安全中允许使用 DeepSeek');
   if (!key) throw new AiError('还没有 AI 密钥（在物品档案的「设置 → AI」里填过就会自动用）');
   const profile = await profileText(); // 「我的故事」里的简介，每次都带上
   const ctrl = new AbortController();
@@ -13,7 +15,7 @@ export async function askJson({ key, model }, system, user, { maxTokens = 8000, 
   let res;
   try {
     res = await fetch('https://api.deepseek.com/chat/completions', {
-      method: 'POST', signal: ctrl.signal,
+      method: 'POST', redirect: 'error', signal: ctrl.signal,
       headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: model || 'deepseek-flash',

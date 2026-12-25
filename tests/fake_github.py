@@ -88,6 +88,8 @@ def make_handler(repos):
             path, _, query = self.path.partition("?")
             if not self.headers.get("Authorization"):
                 return self.reply(401, {"message": "Bad credentials"})
+            if re.fullmatch(r"/repos/[^/]+/[^/]+", path):
+                return self.reply(200, {"private": True, "full_name": path[7:]})
             repo = pick(path)
             if repo is None:
                 return self.reply(404, {"message": "Not Found"})

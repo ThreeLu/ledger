@@ -25,7 +25,7 @@ from fake_github import FakeRepo, serve  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 ART = ROOT / "tests" / "artifacts"
-APP_PORT, API_PORT = 8775, 8776
+APP_PORT, API_PORT = 8875, 8876
 URL = f"http://127.0.0.1:{APP_PORT}/"
 API = f"http://127.0.0.1:{API_PORT}"
 REPO = "test/finance-data"
@@ -355,6 +355,7 @@ def _(c):
     d.setdefault("goals", []).append({"id": "g-topup", "name": "测试充值专项", "target": 100, "topUpAccount": "a-usd"})
     c.repo.external_write("finance.json", json.dumps(d, ensure_ascii=False).encode())
     p.reload()
+    p.wait_for_function("JSON.parse(localStorage.getItem('ledger-cache'))?.data.goals.some(g => g.id === 'g-topup')")
 
     def recharge(amount, expected):
         c.go("#/add")
@@ -2013,7 +2014,7 @@ def fake_sim(page):
         q = route.request.url.split("q=")[1]
         hits = [s for s, x in SIM.items() if quote(x["name"]) in q or x["code"].lower() in q.lower()]
         parts = [f'{s[:2]}~{SIM[s]["code"].lower() if s.startswith("us") else SIM[s]["code"]}~{SIM[s]["name"]}~py~{SIM[s]["kind"]}' for s in hits]
-        route.fulfill(body=f'v_hint="{"^".join(parts)}"', headers={"content-type": "text/javascript; charset=utf-8"})
+        route.fulfill(body=f'v_hint="{"^".join(parts)}"', headers={"content-type": "text/javascript; charset=utf-8", "Access-Control-Allow-Origin": "*"})
 
     page.route("https://qt.gtimg.cn/**", qt)
     page.route("https://web.ifzq.gtimg.cn/**", kline)
@@ -2268,6 +2269,8 @@ def _(c):
     c.repo.external_write("finance.json", json.dumps(d, ensure_ascii=False).encode())
     p.reload()
     # 一切正常那句只在没有要留意的指标时出现（前面几步花了多少、今天几号会让花钱节奏有时偏快）
+    expect(p.locator(".hero")).to_be_visible()
+    p.wait_for_function("!JSON.parse(localStorage.getItem('ledger-cache')).data.recurring.some(r => r.id === 'r-yearly-test')")
     warns = p.locator(".health-tile.warn, .health-tile.bad").count()
     expect(p.locator(".summary:not(.plain) .summary-title")).to_have_count(0 if warns else 1)
     # 健康指标两列：窄的格子是双数
@@ -2624,15 +2627,27 @@ def main():
     handler.log_message = lambda *a: None
     # 浏览器一次要并发拉二十多个脚本文件；默认只排 5 个等待连接，偶尔会丢掉请求、整页加载不出来
     ThreadingHTTPServer.request_queue_size = 128
+    ThreadingHTTPServer.request_queue_size = 128
     app = ThreadingHTTPServer(("127.0.0.1", APP_PORT), handler)
     threading.Thread(target=app.serve_forever, daemon=True).start()
 
     failed, errors, ran = [], [], 0
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
-        ctx = browser.new_context(viewport={"width": 390, "height": 844}, accept_downloads=True, locale="zh-CN")
+        ctx = browser.new_context(bypass_csp=True, viewport={"width": 390, "height": 844}, accept_downloads=True, locale="zh-CN")
         ctx.set_default_timeout(10000)
         page = ctx.new_page()
+        # 功能测试只连本机假服务，设备加密另用真实启动流程测试。
+        def fixture_module(route):
+            src = route.fetch().text().replace("https://api.github.com", API)
+            if route.request.url.endswith("/vault.js"):
+                src = src.replace("export const storage = {", "export const storage = localStorage; const unused = {")
+                src = src.replace("export const enabled = name =>", "export const enabled = name => true ||")
+                src = src.replace("export async function unlock() {", "export async function unlock() { return;")
+            route.fulfill(content_type="text/javascript", body=src)
+        for mod in ("vault", "github", "profile"):
+            page.route(URL + "js/" + mod + ".js", fixture_module)
+        page.route("https://api.github.com/**", lambda r: r.abort())
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("dialog", lambda d: d.accept(c.prompt) if d.type == "prompt" else d.accept())
         c = Ctx(page, repo, inventory)

@@ -1,3 +1,4 @@
+import { storage as localStorage } from './vault.js';
 // 账本读物品档案：买不买、心愿单建议带上已有的东西；「手机丢了」页看物品档案仓库最近的修改。
 // 两个网站在同一个域名下（threelu.github.io），令牌是同一个，所以直接读物品档案的数据仓库（inventory.json）。
 

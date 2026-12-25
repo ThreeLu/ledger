@@ -1,5 +1,4 @@
-// 模拟交易的行情：腾讯的免费接口，不要密钥。实时价、历史每天的价格允许网页直接读；搜索不允许，用 <script> 读。
-
+// 行情和搜索均只读取数据，绝不执行响应。
 import { parseQuote, parseSearch } from './sim.js';
 
 const QT = 'https://qt.gtimg.cn/q=';
@@ -29,19 +28,22 @@ export async function fetchDaily(k, { days = 120, from = '', adjust = 'qfq' } = 
   return rows.map((r) => [r[0], Number(r[2])]).filter((r) => r[1] > 0);
 }
 
-// 搜索：拼音、中文、代码都行。接口把结果写进全局变量 v_hint，一次只搜一个
-let searching = Promise.resolve();
-export function searchStocks(q) {
-  const run = () => new Promise((resolve) => {
-    const el = document.createElement('script');
-    const timer = setTimeout(() => done(null), 8000);
-    const done = (list) => { clearTimeout(timer); el.remove(); resolve(list); };
-    window.v_hint = '';
-    el.src = SMARTBOX + encodeURIComponent(q);
-    el.onload = () => done(parseSearch(window.v_hint));
-    el.onerror = () => done(null);
-    (document.head || document.documentElement).append(el);
-  });
-  searching = searching.then(run, run);
-  return searching;
+export async function searchStocks(q) {
+  try {
+    const res = await fetch(SMARTBOX + encodeURIComponent(q), {
+      credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(8000),
+    });
+    if (res.ok) {
+      const text = await res.text();
+      const match = /^\s*(?:var\s+)?v_hint\s*=\s*("[^"\r\n]*")\s*;?\s*$/.exec(text);
+      if (match) return parseSearch(JSON.parse(match[1]));
+    }
+  } catch { /* 搜索接口不允许跨域时，仍可通过行情接口核对代码。 */ }
+  const code = q.trim().toUpperCase();
+  const sym = /^\d{6}$/.test(code) ? (/^[569]/.test(code) ? 'sh' : /^[48]/.test(code) ? 'bj' : 'sz') + code
+    : /^[A-Z]{1,6}$/.test(code) ? 'us' + code : null;
+  if (!sym) return null;
+  const price = await fetchQuotes([sym]).catch(() => null);
+  if (!price?.[sym]) return null;
+  return [{ sym, k: sym, code, name: price[sym].name, kind: '', mkt: sym.startsWith('us') ? 'US' : 'A' }];
 }

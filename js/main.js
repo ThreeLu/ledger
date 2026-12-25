@@ -1,3 +1,4 @@
+import { logoutAll, privacyCard, flush, storage as localStorage } from './vault.js';
 import { reviewView } from './review-view.js';
 import { reviewKey, forecastPoint, closeRates, detailPacket } from './review.js';
 import { reviseBudget } from './money.js';
@@ -6016,12 +6017,13 @@ function pushCard() {
 
 function settingsView() {
   const repo = h('input', { value: settings.repo || DEFAULT_REPO, 'aria-label': '数据仓库' });
-  const token = h('input', { type: 'password', value: settings.shared ? '' : settings.token || '', placeholder: settings.shared ? '正在用物品档案的令牌' : 'github_pat_…', 'aria-label': '令牌' });
-  const saveSettings = () => {
+  const token = h('input', { type: 'password', autocomplete: 'off', placeholder: settings.token ? '已连接，留空保留令牌' : 'github_pat_…', 'aria-label': '令牌' });
+  const saveSettings = async () => {
     const t = token.value.trim();
     const old = readJson(SETTINGS_KEY);
     // 留空：保留以前填的，没有就用物品档案的
     writeJson(SETTINGS_KEY, { repo: repo.value.trim() || DEFAULT_REPO, ...(t ? { token: t } : old.token ? { token: old.token } : {}) });
+    await flush();
     settings = readSettings();
     if (!settings.token) return toast('请填写令牌', 'error');
     connect();
@@ -6031,24 +6033,18 @@ function settingsView() {
     go(after || '#/', true);
     refresh();
   };
-  const logout = () => {
-    if (!confirm('退出这台设备？\n账本数据在 GitHub 上，不会丢；以后重新填令牌就能回来。')) return;
-    localStorage.removeItem(SETTINGS_KEY);
-    localStorage.removeItem('ledger-cache');
-    settings = {};
-    store = null;
-    go('#/settings', true);
-  };
+  const logout = logoutAll;
   return h('div', {},
     header('设置'),
+    privacyCard(h),
+    !settings.token ? h('button', { class: 'danger', onclick: logout }, '退出本浏览器的四个网站') : null,
     h('div', { class: 'card' },
       h('h3', {}, '连接账本仓库'),
-      h('p', { class: 'small' }, '账本存在你的 GitHub 私有仓库 finance-data 里。和物品档案用同一个令牌，只要让令牌多授权这个仓库：'),
+      h('p', { class: 'small' }, '账本存在你的 GitHub 私有仓库 finance-data 里。请单独新建令牌，只授权这个仓库。'),
       h('ol', { class: 'small' },
         h('li', {}, '电脑或手机打开 github.com → 右上角头像 → Settings → Developer settings → Personal access tokens → Fine-grained tokens。'),
-        h('li', {}, '点物品档案用的那个令牌 → Edit。'),
-        h('li', {}, 'Repository access 里把 finance-data 也勾上（Contents 权限已经是 Read and write）→ Update。'),
-        h('li', {}, '回到这里点「保存并连接」。令牌本身没变，不用重新复制。')),
+        h('li', {}, '选择 Only select repositories，只勾选上面的数据仓库，Contents 设为 Read and write。'),
+        h('li', {}, '在这里填入新令牌，再点「保存并连接」。')),
       h('div', { class: 'form' },
         h('label', {}, '数据仓库', repo),
         h('label', {}, settings.shared ? '令牌（留空 = 用物品档案的）' : '令牌', token)),
@@ -6056,7 +6052,7 @@ function settingsView() {
     settings.token && store?.data ? pushCard() : null,
     settings.token ? h('div', { class: 'card' },
       h('p', { class: 'small' }, '数据仓库：', settings.repo || DEFAULT_REPO, '（每次记账都是一次提交，可以在 GitHub 上查看历史）'),
-      h('div', { class: 'actions' }, h('a', { class: 'button secondary', href: '#/lost' }, '手机丢了怎么办'), h('button', { class: 'danger', onclick: logout }, '退出这台设备'))) : null);
+      h('div', { class: 'actions' }, h('a', { class: 'button secondary', href: '#/lost' }, '手机丢了怎么办'), h('button', { class: 'danger', onclick: logout }, '退出本浏览器的四个网站'))) : null);
 }
 
 // ---------- 手机丢了怎么办 ----------
@@ -6078,14 +6074,14 @@ function lostView() {
           h('span', { class: 'grow small' }, c.message, h('span', { class: 'muted block' }, `${c.site} · ${c.device}`))))));
     });
   return h('div', {},
-    headerSub('手机丢了怎么办', '两分钟，让丢的手机再也打不开你的数据'),
+    headerSub('手机丢了怎么办', '撤销令牌，并远程锁定或擦除设备'),
     h('div', { class: 'card' },
       h('h3', {}, '马上做'),
       h('ol', { class: 'small' },
         h('li', {}, '用电脑或借别人的手机，登录 github.com，打开 ', h('a', { href: 'https://github.com/settings/personal-access-tokens', target: '_blank', rel: 'noopener' }, '令牌列表'), '（Settings → Developer settings → Personal access tokens → Fine-grained tokens）。'),
-        h('li', {}, '点这两个网站用的那个令牌（能访问 inventory-data 和 finance-data 的）→ 最下面 Delete。删掉的那一刻，丢的手机上的物品档案和账本就读不了、改不了了。'),
-        h('li', {}, '新建一个令牌（Only select repositories 勾 inventory-data 和 finance-data，Contents 选 Read and write），在新手机的物品档案「设置」里填上；账本会自动用同一个。'),
-        h('li', {}, 'AI 密钥存在数据仓库里，令牌删了别人也拿不到了。不放心的话去 DeepSeek 后台换一个新密钥，在物品档案「设置 → AI」里更新。'))),
+        h('li', {}, '逐个打开丢失设备上使用的令牌，点最下面 Delete 并确认撤销。撤销会阻止之后的同步，设备上的缓存仍需远程擦除。'),
+        h('li', {}, '分别新建令牌，每个只授权对应数据仓库的 Contents 读写。'),
+        h('li', {}, 'AI 密钥可能已有缓存。请在 DeepSeek 后台撤销旧密钥，在设置里更新。'))),
     h('div', { class: 'card' },
       h('h3', {}, '然后看看'),
       h('ul', { class: 'small' },

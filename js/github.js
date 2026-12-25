@@ -1,8 +1,8 @@
+import { checkRepo } from './vault.js';
 // GitHub REST API 的最小封装：读文件、建 blob、一次提交多个文件。
 // 所有请求都带 cache: 'no-store'，因为 GitHub API 默认会被浏览器缓存 60 秒。
 
-// 自动测试会把它指向本地的假 GitHub（tests/fake_github.py）；正常使用时就是 api.github.com
-const API = localStorage.getItem('ledger-api-base') || 'https://api.github.com';
+const API = 'https://api.github.com';
 
 // 每次提交的说明后面带上是哪台设备改的（「手机丢了怎么办」页面里看最近的修改记录，认得出陌生设备）
 function deviceLabel() {
@@ -31,6 +31,7 @@ export class GitHub {
   }
 
   async request(method, path, { body, raw = false } = {}) {
+    checkRepo(this.repo);
     const headers = {
       Authorization: `Bearer ${this.token}`,
       Accept: raw ? 'application/vnd.github.raw' : 'application/vnd.github+json',
@@ -40,7 +41,7 @@ export class GitHub {
     let res;
     try {
       res = await fetch(API + path, {
-        method, headers, cache: 'no-store',
+        method, headers, redirect: 'error', cache: 'no-store',
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch {
@@ -79,7 +80,15 @@ export class GitHub {
     return res.blob();
   }
 
+  async requirePrivate() {
+    const info = await this.request('GET', this.repoPath(''));
+    if (info?.private !== true || info.full_name?.toLowerCase() !== this.repo.toLowerCase()) {
+      throw new GitHubError('无法确认目标是指定的私有仓库，已停止写入', 403);
+    }
+  }
+
   async createBlob(base64) {
+    await this.requirePrivate();
     const out = await this.request('POST', this.repoPath('/git/blobs'), { body: { content: base64, encoding: 'base64' } });
     return out.sha;
   }
@@ -87,6 +96,7 @@ export class GitHub {
   // changes: [{ path, content }]（文本） | [{ path, sha }]（已上传的 blob） | [{ path, remove: true }]
   // 父提交不是分支最新时，GitHub 拒绝快进更新，返回 422；调用方据此重试。
   async commit(parentSha, changes, message) {
+    await this.requirePrivate();
     const parent = await this.request('GET', this.repoPath(`/git/commits/${parentSha}`));
     const tree = await this.request('POST', this.repoPath('/git/trees'), {
       body: {
